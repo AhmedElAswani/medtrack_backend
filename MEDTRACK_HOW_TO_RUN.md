@@ -1,5 +1,12 @@
 # MedTrack — How to Run the Complete System
 
+> **Superseded for the current workspace:** This older walkthrough refers to a
+> different set of repository paths and describes creating a separate database.
+> Do not follow its database setup steps for the current project. Use
+> [HOW_TO_RUN.md](./HOW_TO_RUN.md) for the existing local database, current
+> repository paths, safe startup scripts, and verified network limitations.
+> This file is retained to preserve the earlier walkthrough.
+
 This guide is for a first-time recipient of the three independent MedTrack repositories. It explains how to prepare a **new local development database**, configure and run the Backend, launch both Flutter apps, create local accounts, and demonstrate the implemented workflows.
 
 > **Current workspace status:** The configured PostgreSQL test container is stopped, there are no verified demo login credentials, and the Backend is not currently serving HTTP. The launch URLs below come from the checked-in launch configuration; they describe how to run the application, not a currently running service.
