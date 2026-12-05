@@ -53,6 +53,15 @@ public class AuthController : ControllerBase
         if (user == null)
             return Unauthorized(new { message = "Invalid email or password." });
 
+        if (user.Role == "Representative" && !user.EmailConfirmed)
+        {
+            return StatusCode(
+                StatusCodes.Status403Forbidden,
+                new ApiErrorResponse(
+                    "ACCOUNT_PENDING_ACTIVATION",
+                    "Accept your invitation and set a password before signing in."));
+        }
+
         if (!user.IsActive)
             return Unauthorized(new { message = "Invalid email or password." });
 

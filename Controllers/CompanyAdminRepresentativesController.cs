@@ -1,13 +1,19 @@
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using MediTrack.Api.Contracts;
 using MediTrack.Api.Contracts.CompanyAdmin;
 using MediTrack.Api.Data;
 using MediTrack.Api.Models;
+using MediTrack.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
 using Npgsql;
+using System.Net.Mail;
 
 namespace MediTrack.Api.Controllers;
 
@@ -19,15 +25,25 @@ public sealed class CompanyAdminRepresentativesController : ControllerBase
     private readonly ApplicationDbContext _context;
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly ILogger<CompanyAdminRepresentativesController> _logger;
+    private readonly IRepresentativeInvitationEmailSender? _emailSender;
+    private readonly IConfiguration? _configuration;
+    private readonly IHostEnvironment? _environment;
+    private static readonly TimeSpan InvitationLifetime = TimeSpan.FromHours(48);
 
     public CompanyAdminRepresentativesController(
         ApplicationDbContext context,
         UserManager<ApplicationUser> userManager,
-        ILogger<CompanyAdminRepresentativesController> logger)
+        ILogger<CompanyAdminRepresentativesController> logger,
+        IRepresentativeInvitationEmailSender? emailSender = null,
+        IConfiguration? configuration = null,
+        IHostEnvironment? environment = null)
     {
         _context = context;
         _userManager = userManager;
         _logger = logger;
+        _emailSender = emailSender;
+        _configuration = configuration;
+        _environment = environment;
     }
 
     [HttpGet]
@@ -58,7 +74,8 @@ public sealed class CompanyAdminRepresentativesController : ControllerBase
                 user.FullName,
                 user.PhoneNumber,
                 representative.EmployeeCode,
-                user.IsActive))
+                user.IsActive,
+                !user.EmailConfirmed))
             .ToListAsync();
 
         return Ok(representatives);
@@ -66,7 +83,7 @@ public sealed class CompanyAdminRepresentativesController : ControllerBase
 
     [HttpPost]
     [Produces("application/json")]
-    [ProducesResponseType(typeof(CompanyAdminRepresentativeResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(RepresentativeInvitationResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
@@ -114,17 +131,17 @@ public sealed class CompanyAdminRepresentativesController : ControllerBase
             {
                 UserName = email,
                 Email = email,
-                EmailConfirmed = true,
+                EmailConfirmed = false,
                 PhoneNumber = phoneNumber,
                 FullName = fullName,
                 CompanyId = admin.CompanyId,
                 Role = "Representative",
-                IsActive = true,
+                IsActive = false,
                 CreatedAtUtc = now,
                 UpdatedAtUtc = now
             };
 
-            var createResult = await _userManager.CreateAsync(user, validRequest.InitialPassword!);
+            var createResult = await _userManager.CreateAsync(user);
             if (!createResult.Succeeded)
             {
                 await transaction.RollbackAsync();
@@ -137,17 +154,42 @@ public sealed class CompanyAdminRepresentativesController : ControllerBase
                 CompanyId = admin.CompanyId,
                 Role = "Representative",
                 EmployeeCode = employeeCode,
-                IsActive = true,
+                IsActive = false,
                 CreatedAtUtc = now,
                 UpdatedAtUtc = now
             };
             _context.Representatives.Add(representative);
             await _context.SaveChangesAsync();
+
+            var token = RepresentativeInvitationTokens.Create(user.Id);
+            var expiresAtUtc = DateTime.UtcNow.Add(InvitationLifetime);
+            var tokenResult = await _userManager.SetAuthenticationTokenAsync(
+                user,
+                RepresentativeInvitationTokens.Provider,
+                RepresentativeInvitationTokens.Name,
+                RepresentativeInvitationTokens.Store(token, expiresAtUtc));
+            if (!tokenResult.Succeeded)
+            {
+                await transaction.RollbackAsync();
+                return OperationFailed();
+            }
+
             await transaction.CommitAsync();
 
-            return StatusCode(
-                StatusCodes.Status201Created,
-                ToResponse(user, representative));
+            var (deliveryStatus, manualInvitationUrl) =
+                await DeliverInvitationAsync(user, token);
+            return StatusCode(StatusCodes.Status201Created,
+                new RepresentativeInvitationResponse(
+                    user.Id,
+                    user.Email,
+                    user.FullName,
+                    user.PhoneNumber,
+                    representative.EmployeeCode,
+                    user.IsActive,
+                    true,
+                    deliveryStatus,
+                    manualInvitationUrl,
+                    expiresAtUtc));
         }
         catch (DbUpdateException exception)
         {
@@ -171,6 +213,92 @@ public sealed class CompanyAdminRepresentativesController : ControllerBase
                 exception,
                 "Failed to create a Representative for company {CompanyId}.",
                 admin.CompanyId);
+            return OperationFailed();
+        }
+    }
+
+    [HttpPost("{userId}/invitation")]
+    [Produces("application/json")]
+    [ProducesResponseType(typeof(RepresentativeInvitationResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> ResendInvitation(string userId)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return InvalidRepresentativeId();
+        }
+
+        var adminResult = await GetCompanyAdminAsync();
+        if (adminResult.Value is not CompanyAdminIdentity admin)
+        {
+            return adminResult.Result!;
+        }
+
+        await using var transaction = await _context.Database.BeginTransactionAsync();
+        try
+        {
+            await _context.Database.ExecuteSqlInterpolatedAsync(
+                $"""
+                SELECT 1
+                FROM "AspNetUsers"
+                WHERE "Id" = {userId}
+                FOR UPDATE
+                """);
+
+            var target = await FindRepresentativeAsync(userId, admin.CompanyId);
+            if (target is null)
+            {
+                await transaction.RollbackAsync();
+                return RepresentativeNotFound();
+            }
+
+            if (target.User.EmailConfirmed || target.User.IsActive)
+            {
+                await transaction.RollbackAsync();
+                return Conflict(new ApiErrorResponse(
+                    "INVITATION_NOT_PENDING",
+                    "Only a pending Representative invitation can be resent."));
+            }
+
+            var token = RepresentativeInvitationTokens.Create(target.User.Id);
+            var expiresAtUtc = DateTime.UtcNow.Add(InvitationLifetime);
+            var tokenResult = await _userManager.SetAuthenticationTokenAsync(
+                target.User,
+                RepresentativeInvitationTokens.Provider,
+                RepresentativeInvitationTokens.Name,
+                RepresentativeInvitationTokens.Store(token, expiresAtUtc));
+            if (!tokenResult.Succeeded)
+            {
+                await transaction.RollbackAsync();
+                return OperationFailed();
+            }
+
+            await transaction.CommitAsync();
+            var (deliveryStatus, manualInvitationUrl) =
+                await DeliverInvitationAsync(target.User, token);
+            return Ok(new RepresentativeInvitationResponse(
+                target.User.Id,
+                target.User.Email,
+                target.User.FullName,
+                target.User.PhoneNumber,
+                target.Representative.EmployeeCode,
+                target.User.IsActive,
+                true,
+                deliveryStatus,
+                manualInvitationUrl,
+                expiresAtUtc));
+        }
+        catch (DbUpdateException exception)
+        {
+            await transaction.RollbackAsync();
+            _context.ChangeTracker.Clear();
+            _logger.LogError(
+                exception,
+                "Failed to resend a Representative invitation for {UserId}.",
+                userId);
             return OperationFailed();
         }
     }
@@ -407,6 +535,14 @@ public sealed class CompanyAdminRepresentativesController : ControllerBase
             {
                 await transaction.RollbackAsync();
                 return RepresentativeNotFound();
+            }
+
+            if (!target.User.EmailConfirmed)
+            {
+                await transaction.RollbackAsync();
+                return Conflict(new ApiErrorResponse(
+                    "INVITATION_PENDING",
+                    "A Representative must complete password setup before activation."));
             }
 
             var now = DateTime.UtcNow;
@@ -804,6 +940,26 @@ public sealed class CompanyAdminRepresentativesController : ControllerBase
                 "A valid email address of at most 256 characters is required."));
         }
 
+        try
+        {
+            if (new MailAddress(request.Email.Trim()).Address != request.Email.Trim())
+            {
+                throw new FormatException();
+            }
+        }
+        catch (FormatException)
+        {
+            return new BadRequestObjectResult(new ApiErrorResponse(
+                "INVALID_EMAIL",
+                "A valid email address of at most 256 characters is required."));
+        }
+        catch (ArgumentException)
+        {
+            return new BadRequestObjectResult(new ApiErrorResponse(
+                "INVALID_EMAIL",
+                "A valid email address of at most 256 characters is required."));
+        }
+
         if (string.IsNullOrWhiteSpace(request.FullName) || request.FullName.Trim().Length > 150)
         {
             return new BadRequestObjectResult(new ApiErrorResponse(
@@ -811,14 +967,74 @@ public sealed class CompanyAdminRepresentativesController : ControllerBase
                 "A non-empty full name of at most 150 characters is required."));
         }
 
-        if (string.IsNullOrWhiteSpace(request.InitialPassword))
+        return null;
+    }
+
+    private async Task<(string DeliveryStatus, string? ManualInvitationUrl)>
+        DeliverInvitationAsync(ApplicationUser user, string token)
+    {
+        var invitationUrl = BuildInvitationUrl(token);
+        var manualUrl = _environment?.IsDevelopment() == true
+            ? invitationUrl
+            : null;
+
+        if (_emailSender is null || !_emailSender.IsConfigured)
         {
-            return new BadRequestObjectResult(new ApiErrorResponse(
-                "INVALID_INITIAL_PASSWORD",
-                "An initial password is required."));
+            return ("manualRequired", manualUrl);
         }
 
-        return null;
+        if (invitationUrl is null)
+        {
+            _logger.LogWarning(
+                "Invitation email could not be delivered for Representative {UserId}: invitation base URL is not configured.",
+                user.Id);
+            return ("failed", null);
+        }
+
+        try
+        {
+            await _emailSender.SendInvitationAsync(
+                user.Email!,
+                user.FullName,
+                invitationUrl,
+                HttpContext.RequestAborted);
+            return ("sent", null);
+        }
+        catch (SmtpException)
+        {
+            _logger.LogWarning(
+                "Invitation email delivery failed for Representative {UserId}.",
+                user.Id);
+            return ("failed", manualUrl);
+        }
+        catch (InvalidOperationException)
+        {
+            _logger.LogWarning(
+                "Invitation email delivery is unavailable for Representative {UserId}.",
+                user.Id);
+            return ("failed", manualUrl);
+        }
+    }
+
+    private string? BuildInvitationUrl(string token)
+    {
+        var baseUrl = _configuration?["InvitationEmail:BaseUrl"];
+        if (string.IsNullOrWhiteSpace(baseUrl)
+            && _environment?.IsDevelopment() == true)
+        {
+            baseUrl = "http://127.0.0.1:5098/invitation";
+        }
+
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)
+            || !string.IsNullOrEmpty(uri.Query)
+            || !string.IsNullOrEmpty(uri.Fragment)
+            || (_environment?.IsDevelopment() != true
+                && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return null;
+        }
+
+        return new UriBuilder(uri) { Fragment = token }.Uri.AbsoluteUri;
     }
 
     private static IActionResult? ValidateUpdateRequest(UpdateRepresentativeRequest? request)
@@ -866,7 +1082,8 @@ public sealed class CompanyAdminRepresentativesController : ControllerBase
             user.FullName,
             user.PhoneNumber,
             representative.EmployeeCode,
-            user.IsActive);
+            user.IsActive,
+            !user.EmailConfirmed);
 
     private static string? NormalizeOptionalText(string? value)
     {

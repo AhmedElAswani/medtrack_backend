@@ -56,6 +56,17 @@ public sealed class SystemAdminController : ControllerBase
         await using var transaction = await _context.Database.BeginTransactionAsync();
         try
         {
+            await _context.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(hashtextextended({companyName.ToUpperInvariant()}, 0))");
+            if (await _context.Companies.AnyAsync(candidate =>
+                candidate.Name.ToUpper() == companyName.ToUpper()))
+            {
+                await transaction.RollbackAsync();
+                return Conflict(new ApiErrorResponse(
+                    "COMPANY_ALREADY_EXISTS",
+                    "A company with this name already exists."));
+            }
+
             var now = DateTime.UtcNow;
             var company = new Company
             {

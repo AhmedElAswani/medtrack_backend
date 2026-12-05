@@ -4,15 +4,28 @@ using Microsoft.AspNetCore.Authorization;
 using MediTrack.Api.Data;
 using MediTrack.Api.Models;
 using MediTrack.Api.Contracts;
+using MediTrack.Api.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 
-var builder = WebApplication.CreateBuilder(args);
+const string bootstrapArgument = "--bootstrap-company-admin";
+var bootstrapRequested = args.Contains(
+    bootstrapArgument,
+    StringComparer.Ordinal);
+var webArguments = args
+    .Where(argument => !string.Equals(
+        argument,
+        bootstrapArgument,
+        StringComparison.Ordinal))
+    .ToArray();
+var builder = WebApplication.CreateBuilder(webArguments);
 
 builder.Services.AddControllers();
+builder.Services.AddScoped<IRepresentativeInvitationEmailSender, SmtpRepresentativeInvitationEmailSender>();
+builder.Services.AddScoped<DevelopmentCompanyAdminBootstrapper>();
 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("Connection string 'DefaultConnection' was not found.");
@@ -185,6 +198,13 @@ builder.Services.AddOpenApi(options =>
 });
 var app = builder.Build();
 
+if (bootstrapRequested)
+{
+    await app.Services
+        .GetRequiredService<DevelopmentCompanyAdminBootstrapper>()
+        .RunAsync();
+    return;
+}
 
 
 if (app.Environment.IsDevelopment())
@@ -198,6 +218,17 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+app.UseDefaultFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = context =>
+    {
+        if (context.Context.Request.Path.StartsWithSegments("/invitation"))
+        {
+            context.Context.Response.Headers.CacheControl = "no-store";
+        }
+    }
+});
 
 app.UseAuthentication();
 app.UseAuthorization();

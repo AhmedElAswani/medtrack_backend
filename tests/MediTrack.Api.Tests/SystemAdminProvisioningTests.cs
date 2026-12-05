@@ -145,6 +145,37 @@ public sealed class SystemAdminProvisioningTests
     }
 
     [Fact]
+    public async Task CreateCompany_RejectsDuplicateNameWithoutCreatingAnotherAdmin()
+    {
+        await using var scenario = await SystemAdminScenario.CreateAsync();
+        await scenario.CreateCompanyAsync(
+            "Destripution",
+            "UTC",
+            "first-admin@example.test",
+            "First Admin",
+            "ValidPassword123");
+
+        var result = await scenario.CreateCompanyAsync(
+            "  destripution ",
+            "UTC",
+            "second-admin@example.test",
+            "Second Admin",
+            "ValidPassword123");
+
+        var conflict = Assert.IsType<ConflictObjectResult>(result);
+        Assert.Equal(
+            "COMPANY_ALREADY_EXISTS",
+            Assert.IsType<ApiErrorResponse>(conflict.Value).Code);
+        await using var db = scenario.CreateDbContext();
+        Assert.Equal(
+            1,
+            await db.Companies.CountAsync(company =>
+                company.Name.ToUpper() == "DESTRIPUTION"));
+        Assert.False(await db.Users.AnyAsync(user =>
+            user.Email == "second-admin@example.test"));
+    }
+
+    [Fact]
     public async Task CreateCompany_RejectsInvalidTimeZone()
     {
         await using var scenario = await SystemAdminScenario.CreateAsync();

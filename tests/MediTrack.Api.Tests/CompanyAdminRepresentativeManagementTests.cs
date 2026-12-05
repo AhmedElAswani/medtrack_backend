@@ -3,12 +3,14 @@ using System.Data.Common;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Security.Claims;
-using System.Text.Json;
 using MediTrack.Api.Contracts;
+using MediTrack.Api.Contracts.Auth;
 using MediTrack.Api.Contracts.CompanyAdmin;
+using MediTrack.Api.Contracts.Invitations;
 using MediTrack.Api.Controllers;
 using MediTrack.Api.Data;
 using MediTrack.Api.Models;
+using MediTrack.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
@@ -16,6 +18,9 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Xunit;
@@ -195,30 +200,30 @@ public sealed class CompanyAdminRepresentativeManagementTests
     }
 
     [Fact]
-    public async Task AddCreatesUserAndRepresentativeWithHashedPasswordAndAdminCompany()
+    public async Task AddCreatesPendingRepresentativeAndStoresOnlyInvitationHash()
     {
         await using var scenario = await VisitStartScenario.CreateAsync();
         await using var admin = CreateAdminSession(scenario);
-        const string password = "Representative123";
         var uniqueId = Guid.NewGuid().ToString("N");
 
         var result = await admin.Controller.AddRepresentative(
             new AddRepresentativeRequest(
                 $"  new-representative-{uniqueId}@example.test ",
                 "  New Representative ",
-                password,
                 " 555-0101 ",
                 $" EMP-{uniqueId} "));
 
-        var response = Assert.IsType<CompanyAdminRepresentativeResponse>(
+        var response = Assert.IsType<RepresentativeInvitationResponse>(
             Assert.IsType<ObjectResult>(result).Value);
         Assert.Equal(StatusCodes.Status201Created, Assert.IsType<ObjectResult>(result).StatusCode);
         Assert.Equal($"new-representative-{uniqueId}@example.test", response.Email);
         Assert.Equal("New Representative", response.FullName);
         Assert.Equal("555-0101", response.PhoneNumber);
         Assert.Equal($"EMP-{uniqueId}", response.EmployeeCode);
-        Assert.True(response.IsActive);
-        Assert.DoesNotContain(password, JsonSerializer.Serialize(response));
+        Assert.False(response.IsActive);
+        Assert.True(response.IsInvitationPending);
+        Assert.Equal("manualRequired", response.DeliveryStatus);
+        Assert.Null(response.ManualInvitationUrl);
 
         admin.Context.ChangeTracker.Clear();
         var user = await admin.Context.Users.SingleAsync(candidate => candidate.Id == response.UserId);
@@ -228,11 +233,16 @@ public sealed class CompanyAdminRepresentativeManagementTests
         Assert.Equal("Representative", profile.Role);
         Assert.Equal(scenario.CompanyId, user.CompanyId);
         Assert.Equal(scenario.CompanyId, profile.CompanyId);
-        Assert.True(user.IsActive);
-        Assert.True(profile.IsActive);
-        Assert.True(user.EmailConfirmed);
-        Assert.NotEqual(password, user.PasswordHash);
-        Assert.True(await admin.UserManager.CheckPasswordAsync(user, password));
+        Assert.False(user.IsActive);
+        Assert.False(profile.IsActive);
+        Assert.False(user.EmailConfirmed);
+        Assert.Null(user.PasswordHash);
+        var storedInvitation = await admin.UserManager.GetAuthenticationTokenAsync(
+            user,
+            RepresentativeInvitationTokens.Provider,
+            RepresentativeInvitationTokens.Name);
+        Assert.NotNull(storedInvitation);
+        Assert.Matches("^[A-F0-9]{64}\\|[0-9]+$", storedInvitation);
     }
 
     [Fact]
@@ -250,7 +260,6 @@ public sealed class CompanyAdminRepresentativeManagementTests
             new AddRepresentativeRequest(
                 existingEmail,
                 "Duplicate Email",
-                "Representative123",
                 null,
                 null));
         AssertConflict(duplicateEmail, "EMAIL_ALREADY_EXISTS");
@@ -259,7 +268,6 @@ public sealed class CompanyAdminRepresentativeManagementTests
             new AddRepresentativeRequest(
                 $"first-code-{uniqueId}@example.test",
                 "First Code",
-                "Representative123",
                 null,
                 $"EMP-{uniqueId}"));
         Assert.Equal(StatusCodes.Status201Created, Assert.IsType<ObjectResult>(first).StatusCode);
@@ -268,29 +276,158 @@ public sealed class CompanyAdminRepresentativeManagementTests
             new AddRepresentativeRequest(
                 $"second-code-{uniqueId}@example.test",
                 "Second Code",
-                "Representative123",
                 null,
                 $"EMP-{uniqueId}"));
         AssertConflict(duplicateCode, "EMPLOYEE_CODE_ALREADY_EXISTS");
     }
 
     [Fact]
-    public async Task AddRejectsPasswordThatDoesNotMeetIdentityPolicy()
+    public async Task AddRejectsMalformedEmail()
     {
         await using var scenario = await VisitStartScenario.CreateAsync();
         await using var admin = CreateAdminSession(scenario);
 
         var result = await admin.Controller.AddRepresentative(
             new AddRepresentativeRequest(
-                "short-password@example.test",
-                "Short Password",
-                "short",
+                "not-an-email",
+                "Invalid Email",
                 null,
                 null));
 
-        AssertBadRequest(result, "IDENTITY_VALIDATION_FAILED");
+        AssertBadRequest(result, "INVALID_EMAIL");
         Assert.False(await admin.Context.Users.AnyAsync(
-            user => user.Email == "short-password@example.test"));
+            user => user.Email == "not-an-email"));
+    }
+
+    [Fact]
+    public async Task InvitationCanBeValidatedUsedOnceAndActivatesLogin()
+    {
+        await using var scenario = await VisitStartScenario.CreateAsync();
+        await using var admin = CreateAdminSession(scenario);
+        var email = $"invite-{Guid.NewGuid():N}@example.test";
+        var created = await admin.Controller.AddRepresentative(
+            new AddRepresentativeRequest(email, "Invited Representative", null, null));
+        var invitation = Assert.IsType<RepresentativeInvitationResponse>(
+            Assert.IsType<ObjectResult>(created).Value);
+        Assert.NotNull(invitation.ManualInvitationUrl);
+
+        var token = new Uri(invitation.ManualInvitationUrl!).Fragment[1..];
+        var publicController = new RepresentativeInvitationsController(
+            admin.Context,
+            admin.UserManager)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext()
+            }
+        };
+        var auth = new AuthController(
+            admin.UserManager,
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Jwt:SigningKey"] = new string('k', 64)
+                })
+                .Build(),
+            admin.Context)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext()
+            }
+        };
+        var pendingLogin = await auth.Login(new LoginRequest(email, "not-yet-set"));
+        Assert.Equal(
+            StatusCodes.Status403Forbidden,
+            Assert.IsType<ObjectResult>(pendingLogin).StatusCode);
+        Assert.Equal(
+            "ACCOUNT_PENDING_ACTIVATION",
+            Assert.IsType<ApiErrorResponse>(
+                Assert.IsType<ObjectResult>(pendingLogin).Value).Code);
+        AssertConflict(
+            await admin.Controller.ActivateRepresentative(invitation.UserId),
+            "INVITATION_PENDING");
+
+        var validation = await publicController.Validate(
+            new ValidateInvitationRequest(token));
+        Assert.Equal(
+            "Invited Representative",
+            Assert.IsType<ValidateInvitationResponse>(
+                Assert.IsType<OkObjectResult>(validation).Value).FullName);
+
+        const string password = "RepresentativeSetupPass123";
+        var completion = await publicController.Complete(
+            new CompleteInvitationRequest(token, password));
+        Assert.IsType<NoContentResult>(completion);
+
+        admin.Context.ChangeTracker.Clear();
+        var user = await admin.Context.Users.SingleAsync(
+            candidate => candidate.Id == invitation.UserId);
+        var profile = await admin.Context.Representatives.SingleAsync(
+            candidate => candidate.UserId == invitation.UserId);
+        Assert.True(user.EmailConfirmed);
+        Assert.True(user.IsActive);
+        Assert.True(profile.IsActive);
+        Assert.True(await admin.UserManager.CheckPasswordAsync(user, password));
+        Assert.Null(await admin.UserManager.GetAuthenticationTokenAsync(
+            user,
+            RepresentativeInvitationTokens.Provider,
+            RepresentativeInvitationTokens.Name));
+
+        AssertBadRequest(
+            await publicController.Validate(new ValidateInvitationRequest(token)),
+            "INVALID_OR_EXPIRED_INVITATION");
+
+        Assert.IsType<OkObjectResult>(
+            await auth.Login(new LoginRequest(email, password)));
+    }
+
+    [Fact]
+    public async Task ExpiredInvitationIsRejectedAndCannotBeResentAcrossCompanies()
+    {
+        await using var scenario = await VisitStartScenario.CreateAsync();
+        await using var admin = CreateAdminSession(scenario);
+        var email = $"expired-{Guid.NewGuid():N}@example.test";
+        var created = await admin.Controller.AddRepresentative(
+            new AddRepresentativeRequest(email, "Expired Representative", null, null));
+        var invitation = Assert.IsType<RepresentativeInvitationResponse>(
+            Assert.IsType<ObjectResult>(created).Value);
+        var token = new Uri(invitation.ManualInvitationUrl!).Fragment[1..];
+        var user = await admin.UserManager.FindByIdAsync(invitation.UserId);
+        Assert.NotNull(user);
+        await admin.UserManager.SetAuthenticationTokenAsync(
+            user!,
+            RepresentativeInvitationTokens.Provider,
+            RepresentativeInvitationTokens.Name,
+            RepresentativeInvitationTokens.Store(token, DateTime.UtcNow.AddMinutes(-1)));
+
+        var publicController = new RepresentativeInvitationsController(
+            admin.Context,
+            admin.UserManager)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext()
+            }
+        };
+        AssertBadRequest(
+            await publicController.Validate(new ValidateInvitationRequest(token)),
+            "INVALID_OR_EXPIRED_INVITATION");
+
+        var resent = Assert.IsType<RepresentativeInvitationResponse>(
+            Assert.IsType<OkObjectResult>(
+                await admin.Controller.ResendInvitation(invitation.UserId)).Value);
+        Assert.Equal("manualRequired", resent.DeliveryStatus);
+        Assert.NotNull(resent.ManualInvitationUrl);
+        var resentToken = new Uri(resent.ManualInvitationUrl!).Fragment[1..];
+        Assert.NotEqual(token, resentToken);
+        Assert.IsType<OkObjectResult>(
+            await publicController.Validate(new ValidateInvitationRequest(resentToken)));
+
+        var foreignId = await CreateForeignRepresentativeAsync(scenario);
+        AssertNotFound(
+            await admin.Controller.ResendInvitation(foreignId),
+            "REPRESENTATIVE_NOT_FOUND");
     }
 
     [Fact]
@@ -369,7 +506,6 @@ public sealed class CompanyAdminRepresentativeManagementTests
             new AddRepresentativeRequest(
                 "forbidden@example.test",
                 "Forbidden",
-                "Representative123",
                 null,
                 null));
 
@@ -801,7 +937,8 @@ public sealed class CompanyAdminRepresentativeManagementTests
         var controller = new CompanyAdminRepresentativesController(
             context,
             userManager,
-            NullLogger<CompanyAdminRepresentativesController>.Instance)
+            NullLogger<CompanyAdminRepresentativesController>.Instance,
+            environment: new TestHostEnvironment())
         {
             ControllerContext = new ControllerContext
             {
@@ -958,6 +1095,15 @@ public sealed class CompanyAdminRepresentativeManagementTests
         private static bool IsRepresentativeLock(string commandText) =>
             commandText.Contains("\"Representatives\"", StringComparison.Ordinal)
             && commandText.Contains("FOR UPDATE", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private sealed class TestHostEnvironment : IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = Environments.Development;
+        public string ApplicationName { get; set; } = "MediTrack.Api.Tests";
+        public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
+        public IFileProvider ContentRootFileProvider { get; set; } =
+            new NullFileProvider();
     }
 
     private sealed class AdminSession : IAsyncDisposable

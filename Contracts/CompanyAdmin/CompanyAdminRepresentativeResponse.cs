@@ -6,4 +6,5 @@ public sealed record CompanyAdminRepresentativeResponse(
     string FullName,
     string? PhoneNumber,
     string? EmployeeCode,
-    bool IsActive);
+    bool IsActive,
+    bool IsInvitationPending = false);
