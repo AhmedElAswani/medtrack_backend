@@ -31,7 +31,7 @@ public sealed class RepresentativeTasksController : ControllerBase
 
     [HttpGet]
     [Microsoft.AspNetCore.Http.EndpointSummary("List representative tasks")]
-    [Microsoft.AspNetCore.Http.EndpointDescription("Returns Scheduled tasks for the supplied YYYY-MM-DD date. When date is omitted, uses the representative company's configured IANA/Windows time-zone ID and the current date in that zone.")]
+    [Microsoft.AspNetCore.Http.EndpointDescription("Returns Scheduled tasks for the supplied YYYY-MM-DD date. When date is omitted, returns today's and future Scheduled tasks using the representative company's configured time zone.")]
     [Produces("application/json")]
     [ProducesResponseType(typeof(IReadOnlyList<RepresentativeTaskListItem>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
@@ -57,63 +57,67 @@ public sealed class RepresentativeTasksController : ControllerBase
         }
 
         var representativeEntity = representativeResult.Value!;
-        DateOnly scheduledDate;
-
-        if (string.IsNullOrWhiteSpace(date))
+        DateOnly? requestedDate = null;
+        if (!string.IsNullOrWhiteSpace(date))
         {
-            var company = await _context.Companies
-                .AsNoTracking()
-                .SingleOrDefaultAsync(candidate => candidate.Id == representativeEntity.CompanyId);
-
-            if (company == null)
-            {
-                return Unauthorized(new ApiErrorResponse(
-                    "COMPANY_NOT_FOUND",
-                    "The representative company could not be found."));
-            }
-
-            TimeZoneInfo companyTimeZone;
-            try
-            {
-                companyTimeZone = TimeZoneInfo.FindSystemTimeZoneById(company.TimeZoneId);
-            }
-            catch (TimeZoneNotFoundException)
-            {
-                return StatusCode(StatusCodes.Status500InternalServerError,
-                    new ApiErrorResponse(
-                        "INVALID_COMPANY_TIME_ZONE",
-                        "The representative company time zone is not configured correctly."));
-            }
-            catch (InvalidTimeZoneException)
-            {
-                return StatusCode(StatusCodes.Status500InternalServerError,
-                    new ApiErrorResponse(
-                        "INVALID_COMPANY_TIME_ZONE",
-                        "The representative company time zone is not configured correctly."));
-            }
-
-            scheduledDate = DateOnly.FromDateTime(
-                TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, companyTimeZone));
-        }
-        else if (!DateOnly.TryParseExact(
+            if (!DateOnly.TryParseExact(
                      date,
                      "yyyy-MM-dd",
                      CultureInfo.InvariantCulture,
                      DateTimeStyles.None,
-                     out scheduledDate))
-        {
-            return BadRequest(new ApiErrorResponse(
-                "INVALID_DATE",
-                "Date must use YYYY-MM-DD."));
+                     out var parsedDate))
+            {
+                return BadRequest(new ApiErrorResponse(
+                    "INVALID_DATE",
+                    "Date must use YYYY-MM-DD."));
+            }
+
+            requestedDate = parsedDate;
         }
 
-        var tasks = await _context.Tasks
+        var company = await _context.Companies
+            .AsNoTracking()
+            .SingleOrDefaultAsync(candidate => candidate.Id == representativeEntity.CompanyId);
+        if (company == null)
+        {
+            return Unauthorized(new ApiErrorResponse(
+                "COMPANY_NOT_FOUND",
+                "The representative company could not be found."));
+        }
+
+        TimeZoneInfo companyTimeZone;
+        try
+        {
+            companyTimeZone = TimeZoneInfo.FindSystemTimeZoneById(company.TimeZoneId);
+        }
+        catch (TimeZoneNotFoundException)
+        {
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                new ApiErrorResponse(
+                    "INVALID_COMPANY_TIME_ZONE",
+                    "The representative company time zone is not configured correctly."));
+        }
+        catch (InvalidTimeZoneException)
+        {
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                new ApiErrorResponse(
+                    "INVALID_COMPANY_TIME_ZONE",
+                    "The representative company time zone is not configured correctly."));
+        }
+
+        var companyToday = DateOnly.FromDateTime(
+            TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, companyTimeZone));
+        var tasksQuery = _context.Tasks
             .AsNoTracking()
             .Where(task =>
                 task.CompanyId == representativeEntity.CompanyId
                 && task.RepresentativeId == representativeEntity.UserId
-                && task.ScheduledDate == scheduledDate
-                && task.Status == "Scheduled")
+                && task.Status == "Scheduled");
+        tasksQuery = requestedDate.HasValue
+            ? tasksQuery.Where(task => task.ScheduledDate == requestedDate.Value)
+            : tasksQuery.Where(task => task.ScheduledDate >= companyToday);
+
+        var tasks = await tasksQuery
             .Join(
                 _context.Customers.AsNoTracking(),
                 task => new { task.CompanyId, task.CustomerId },
@@ -123,6 +127,7 @@ public sealed class RepresentativeTasksController : ControllerBase
                     task.Id,
                     task.ScheduledDate,
                     task.Status,
+                    IsToday = task.ScheduledDate == companyToday,
                     Customer = new RepresentativeTaskCustomerSummary(
                         customer.Id,
                         customer.Name,
@@ -133,6 +138,7 @@ public sealed class RepresentativeTasksController : ControllerBase
             .Select(item => new RepresentativeTaskListItem(
                 item.Id,
                 item.ScheduledDate,
+                item.IsToday,
                 item.Status,
                 item.Customer))
             .ToListAsync();

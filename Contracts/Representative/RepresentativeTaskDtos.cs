@@ -3,6 +3,7 @@ namespace MediTrack.Api.Contracts.Representative;
 public record RepresentativeTaskListItem(
     int Id,
     DateOnly ScheduledDate,
+    bool IsToday,
     string Status,
     RepresentativeTaskCustomerSummary Customer);
 

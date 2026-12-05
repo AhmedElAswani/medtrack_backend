@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using MediTrack.Api.Contracts;
 using MediTrack.Api.Contracts.CompanyAdmin;
+using MediTrack.Api.Contracts.Representative;
 using MediTrack.Api.Controllers;
 using MediTrack.Api.Data;
 using MediTrack.Api.Models;
@@ -87,6 +88,61 @@ public sealed class CompanyAdminTaskManagementTests
                 .Where(assignment => assignment.TaskId == added.Id)
                 .Select(assignment => assignment.MedicineId)
                 .SingleAsync());
+    }
+
+    [Fact]
+    public async Task FutureAssignmentPersistsAndIsVisibleOnlyToItsRepresentative()
+    {
+        await using var scenario = await VisitStartScenario.CreateAsync();
+        await using var db = scenario.CreateDbContext();
+        var medicine = NewMedicine(scenario.CompanyId, "Future assignment medicine");
+        db.Medicines.Add(medicine);
+        await db.SaveChangesAsync();
+
+        var scheduledDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(30));
+        var createResult = await CreateController(db, scenario.CreatorId).AddTask(
+            new AddTaskRequest(
+                scenario.RepresentativeId,
+                scenario.CustomerId,
+                scheduledDate.ToString("yyyy-MM-dd"),
+                [medicine.Id]));
+
+        var created = Assert.IsType<CompanyAdminTaskResponse>(
+            Assert.IsType<ObjectResult>(createResult).Value);
+        Assert.Equal(StatusCodes.Status201Created, Assert.IsType<ObjectResult>(createResult).StatusCode);
+        Assert.Equal(scenario.RepresentativeId, created.RepresentativeId);
+        Assert.Equal(scheduledDate, created.ScheduledDate);
+        Assert.Equal("Scheduled", created.Status);
+
+        var storedTask = await db.Tasks.AsNoTracking()
+            .SingleAsync(task => task.Id == created.Id);
+        Assert.Equal(scenario.CompanyId, storedTask.CompanyId);
+        Assert.Equal(scenario.RepresentativeId, storedTask.RepresentativeId);
+        Assert.Equal(scheduledDate, storedTask.ScheduledDate);
+        Assert.True(await db.TaskMedicines.AnyAsync(assignment =>
+            assignment.CompanyId == scenario.CompanyId
+            && assignment.TaskId == created.Id
+            && assignment.MedicineId == medicine.Id));
+
+        var assignedList = Assert.IsType<OkObjectResult>(
+            await CreateRepresentativeController(db, scenario.RepresentativeId)
+                .GetTasks(null));
+        var assignedTasks = Assert.IsAssignableFrom<IEnumerable<RepresentativeTaskListItem>>(
+            assignedList.Value);
+        var assignedTask = Assert.Single(assignedTasks, task => task.Id == created.Id);
+        Assert.Equal(scheduledDate, assignedTask.ScheduledDate);
+        Assert.False(assignedTask.IsToday);
+
+        var otherRepresentativeController = CreateRepresentativeController(
+            db,
+            scenario.SecondaryRepresentativeId);
+        var otherList = Assert.IsType<OkObjectResult>(
+            await otherRepresentativeController.GetTasks(null));
+        Assert.DoesNotContain(
+            Assert.IsAssignableFrom<IEnumerable<RepresentativeTaskListItem>>(otherList.Value),
+            task => task.Id == created.Id);
+        Assert.IsType<NotFoundObjectResult>(
+            await otherRepresentativeController.GetTask(created.Id));
     }
 
     [Fact]
@@ -405,6 +461,27 @@ public sealed class CompanyAdminTaskManagementTests
                 [
                     new Claim("sub", userId),
                     new Claim(ClaimTypes.Role, roleClaim)
+                ], "test"))
+            }
+        };
+        return controller;
+    }
+
+    private static RepresentativeTasksController CreateRepresentativeController(
+        ApplicationDbContext db,
+        string userId)
+    {
+        var controller = new RepresentativeTasksController(
+            db,
+            NullLogger<RepresentativeTasksController>.Instance);
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity(
+                [
+                    new Claim("sub", userId),
+                    new Claim(ClaimTypes.Role, "Representative")
                 ], "test"))
             }
         };
