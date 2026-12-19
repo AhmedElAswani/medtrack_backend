@@ -13,6 +13,10 @@ public class ApplicationDbContext : IdentityUserContext<ApplicationUser>
 
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
+    public DbSet<CompanyNotification> CompanyNotifications => Set<CompanyNotification>();
+
+    public DbSet<CompanyPreference> CompanyPreferences => Set<CompanyPreference>();
+
     public DbSet<Customer> Customers => Set<Customer>();
 
     public DbSet<Medicine> Medicines => Set<Medicine>();

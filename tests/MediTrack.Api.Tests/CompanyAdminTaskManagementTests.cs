@@ -88,6 +88,62 @@ public sealed class CompanyAdminTaskManagementTests
                 .Where(assignment => assignment.TaskId == added.Id)
                 .Select(assignment => assignment.MedicineId)
                 .SingleAsync());
+        var notifications = await db.CompanyNotifications
+            .AsNoTracking()
+            .OrderBy(notification => notification.Id)
+            .ToListAsync();
+        Assert.Collection(
+            notifications,
+            notification =>
+            {
+                Assert.Equal(scenario.CompanyId, notification.CompanyId);
+                Assert.Equal(scenario.CreatorId, notification.UserId);
+                Assert.Equal("Task assigned", notification.Title);
+                Assert.Equal("tasks", notification.Category);
+                Assert.False(notification.IsRead);
+            },
+            notification =>
+            {
+                Assert.Equal(scenario.CompanyId, notification.CompanyId);
+                Assert.Equal(scenario.CreatorId, notification.UserId);
+                Assert.Equal("Task updated", notification.Title);
+                Assert.Equal("tasks", notification.Category);
+                Assert.False(notification.IsRead);
+            });
+    }
+
+    [Fact]
+    public async Task DisabledTaskNotificationsDoNotCreateInAppNotifications()
+    {
+        await using var scenario = await VisitStartScenario.CreateAsync();
+        await using var db = scenario.CreateDbContext();
+        var now = DateTime.UtcNow;
+        var medicine = NewMedicine(scenario.CompanyId, "Notification test medicine", now);
+        db.Medicines.Add(medicine);
+        db.CompanyPreferences.Add(new CompanyPreference
+        {
+            CompanyId = scenario.CompanyId,
+            UserId = scenario.CreatorId,
+            Language = "English",
+            ReportFormat = "PDF",
+            EmailNotifications = true,
+            TaskNotifications = false,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        });
+        await db.SaveChangesAsync();
+
+        var result = await CreateController(db, scenario.CreatorId).AddTask(
+            new AddTaskRequest(
+                scenario.RepresentativeId,
+                scenario.CustomerId,
+                "2099-12-31",
+                [medicine.Id]));
+
+        Assert.Equal(
+            StatusCodes.Status201Created,
+            Assert.IsType<ObjectResult>(result).StatusCode);
+        Assert.Empty(await db.CompanyNotifications.ToListAsync());
     }
 
     [Fact]
@@ -443,6 +499,14 @@ public sealed class CompanyAdminTaskManagementTests
         Assert.True(await db.TaskMedicines.AnyAsync(assignment =>
             assignment.TaskId == added.Id
             && assignment.MedicineId == medicine.Id));
+        var cancellationNotification = await db.CompanyNotifications
+            .AsNoTracking()
+            .SingleAsync(notification =>
+                notification.CompanyId == scenario.CompanyId
+                && notification.UserId == scenario.CreatorId
+                && notification.Title == "Task cancelled");
+        Assert.Equal($"Task {added.Id} was cancelled.", cancellationNotification.Message);
+        Assert.Equal("tasks", cancellationNotification.Category);
     }
 
     private static CompanyAdminTasksController CreateController(

@@ -6,4 +6,5 @@ public record CurrentUserResponse(
     string FullName,
     string Role,
     int? CompanyId,
-    bool IsActive);
+    bool IsActive,
+    bool TwoFactorEnabled);

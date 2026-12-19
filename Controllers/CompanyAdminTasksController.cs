@@ -4,6 +4,7 @@ using MediTrack.Api.Contracts;
 using MediTrack.Api.Contracts.CompanyAdmin;
 using MediTrack.Api.Data;
 using MediTrack.Api.Models;
+using MediTrack.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -167,6 +168,12 @@ public sealed class CompanyAdminTasksController : ControllerBase
 
             AddTaskMedicines(task, validRequest.MedicineIds!);
             await _context.SaveChangesAsync();
+            await CompanyAdminNotificationWriter.AddTaskNotificationAsync(
+                _context,
+                admin.CompanyId,
+                "Task assigned",
+                $"Task {task.Id} was created and assigned.");
+            await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
             var response = (await LoadTaskResponsesAsync(admin.CompanyId, task.Id))
@@ -317,6 +324,12 @@ public sealed class CompanyAdminTasksController : ControllerBase
             task.UpdatedAtUtc = DateTime.UtcNow;
             await ReplaceTaskMedicinesAsync(task, validRequest.MedicineIds!);
             await _context.SaveChangesAsync();
+            await CompanyAdminNotificationWriter.AddTaskNotificationAsync(
+                _context,
+                admin.CompanyId,
+                "Task updated",
+                $"Task {task.Id} was updated.");
+            await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
             var response = (await LoadTaskResponsesAsync(admin.CompanyId, task.Id))
@@ -423,6 +436,12 @@ public sealed class CompanyAdminTasksController : ControllerBase
             task.CancelledByUserId = admin.UserId;
             task.CancelReason = reason;
             task.UpdatedAtUtc = now;
+            await _context.SaveChangesAsync();
+            await CompanyAdminNotificationWriter.AddTaskNotificationAsync(
+                _context,
+                admin.CompanyId,
+                "Task cancelled",
+                $"Task {task.Id} was cancelled.");
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
             return NoContent();

@@ -180,8 +180,6 @@ public sealed class CompanyAdminInsightsController : ControllerBase
 
         var totalCount = await query.CountAsync();
         var rows = await query
-            .OrderByDescending(item => item.Visit.StartedAtUtc)
-            .ThenByDescending(item => item.Visit.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .Select(item => new
@@ -522,6 +520,7 @@ public sealed class CompanyAdminInsightsController : ControllerBase
             && customer.CompanyId == companyId
             && user.CompanyId == companyId
             && user.Role == "Representative"
+        orderby visit.StartedAtUtc descending, visit.Id descending
         select new VisitQueryItem(visit, task, customer, user);
 
     private async Task<ActionResult<CompanyAdminScope>> GetCompanyAdminScopeAsync()

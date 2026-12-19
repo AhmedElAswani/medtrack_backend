@@ -31,6 +31,94 @@ namespace MediTrack.Api.Tests;
 public sealed class CompanyAdminRepresentativeManagementTests
 {
     [Fact]
+    public async Task LoginRequiresAValidAuthenticatorCodeWhenTwoFactorIsEnabled()
+    {
+        await using var scenario = await VisitStartScenario.CreateAsync();
+        await using var admin = CreateAdminSession(scenario);
+        var user = await admin.UserManager.FindByIdAsync(scenario.CreatorId);
+        Assert.NotNull(user);
+        const string password = "CompanyAdminPassword123";
+        Assert.True((await admin.UserManager.AddPasswordAsync(user, password)).Succeeded);
+        Assert.True((await admin.UserManager.ResetAuthenticatorKeyAsync(user)).Succeeded);
+        Assert.True((await admin.UserManager.SetTwoFactorEnabledAsync(user, true)).Succeeded);
+        var auth = CreateAuthController(admin, scenario.CreatorId);
+
+        var challenge = await auth.Login(new LoginRequest(user.Email!, password));
+
+        Assert.Equal(
+            "TWO_FACTOR_REQUIRED",
+            Assert.IsType<ApiErrorResponse>(
+                Assert.IsType<UnauthorizedObjectResult>(challenge).Value).Code);
+
+        var code = await admin.UserManager.GenerateTwoFactorTokenAsync(
+            user,
+            TokenOptions.DefaultAuthenticatorProvider);
+        var login = await auth.Login(new LoginRequest(
+            user.Email!,
+            password,
+            TwoFactorCode: code));
+
+        Assert.IsType<LoginResponse>(Assert.IsType<OkObjectResult>(login).Value);
+    }
+
+    [Fact]
+    public async Task RecoveryCodesAreSingleUseDuringLogin()
+    {
+        await using var scenario = await VisitStartScenario.CreateAsync();
+        await using var admin = CreateAdminSession(scenario);
+        var user = await admin.UserManager.FindByIdAsync(scenario.CreatorId);
+        Assert.NotNull(user);
+        const string password = "CompanyAdminPassword123";
+        Assert.True((await admin.UserManager.AddPasswordAsync(user, password)).Succeeded);
+        Assert.True((await admin.UserManager.ResetAuthenticatorKeyAsync(user)).Succeeded);
+        Assert.True((await admin.UserManager.SetTwoFactorEnabledAsync(user, true)).Succeeded);
+        var codes = await admin.UserManager.GenerateNewTwoFactorRecoveryCodesAsync(
+            user,
+            10);
+        Assert.NotNull(codes);
+        var auth = CreateAuthController(admin, scenario.CreatorId);
+        var request = new LoginRequest(
+            user.Email!,
+            password,
+            RecoveryCode: codes.First());
+
+        Assert.IsType<LoginResponse>(
+            Assert.IsType<OkObjectResult>(await auth.Login(request)).Value);
+        Assert.Equal(
+            StatusCodes.Status401Unauthorized,
+            Assert.IsType<UnauthorizedObjectResult>(
+                await auth.Login(request)).StatusCode);
+    }
+
+    [Fact]
+    public async Task PasswordChangeValidatesCurrentPasswordAndReturnsRotatedSession()
+    {
+        await using var scenario = await VisitStartScenario.CreateAsync();
+        await using var admin = CreateAdminSession(scenario);
+        var user = await admin.UserManager.FindByIdAsync(scenario.CreatorId);
+        Assert.NotNull(user);
+        const string currentPassword = "CompanyAdminPassword123";
+        const string newPassword = "CompanyAdminReplacement123";
+        Assert.True(
+            (await admin.UserManager.AddPasswordAsync(user, currentPassword)).Succeeded);
+        var auth = CreateAuthController(admin, scenario.CreatorId);
+
+        var changed = await auth.ChangePassword(new ChangePasswordRequest(
+            currentPassword,
+            newPassword));
+
+        Assert.IsType<LoginResponse>(Assert.IsType<OkObjectResult>(changed).Value);
+        Assert.Equal(
+            StatusCodes.Status401Unauthorized,
+            Assert.IsType<UnauthorizedObjectResult>(
+                await auth.Login(new LoginRequest(user.Email!, currentPassword)))
+                .StatusCode);
+        Assert.IsType<LoginResponse>(
+            Assert.IsType<OkObjectResult>(
+                await auth.Login(new LoginRequest(user.Email!, newPassword))).Value);
+    }
+
+    [Fact]
     public async Task ListReturnsActiveAndInactiveRepresentativesFromTheAdminsCompany()
     {
         await using var scenario = await VisitStartScenario.CreateAsync();
@@ -929,7 +1017,8 @@ public sealed class CompanyAdminRepresentativeManagementTests
                 options.Password.RequireLowercase = false;
                 options.Password.RequireNonAlphanumeric = false;
             })
-            .AddEntityFrameworkStores<ApplicationDbContext>();
+            .AddEntityFrameworkStores<ApplicationDbContext>()
+            .AddDefaultTokenProviders();
         var provider = services.BuildServiceProvider();
         var scope = provider.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -955,6 +1044,34 @@ public sealed class CompanyAdminRepresentativeManagementTests
         };
 
         return new AdminSession(provider, scope, context, userManager, controller);
+    }
+
+    private static AuthController CreateAuthController(
+        AdminSession admin,
+        string userId)
+    {
+        var controller = new AuthController(
+            admin.UserManager,
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Jwt:SigningKey"] = new string('k', 64)
+                })
+                .Build(),
+            admin.Context)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(
+                    [
+                        new Claim("sub", userId)
+                    ], "test"))
+                }
+            }
+        };
+        return controller;
     }
 
     private static async Task<string> CreateForeignRepresentativeAsync(

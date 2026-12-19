@@ -5,6 +5,7 @@ using MediTrack.Api.Contracts;
 using MediTrack.Api.Contracts.Representative;
 using MediTrack.Api.Data;
 using MediTrack.Api.Models;
+using MediTrack.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -635,6 +636,11 @@ public sealed class RepresentativeTasksController : ControllerBase
             _context.VisitReports.Add(report);
 
             await _context.SaveChangesAsync();
+            await CompanyAdminNotificationWriter.AddTaskNotificationAsync(
+                _context,
+                representative.CompanyId,
+                "Visit report submitted",
+                $"Visit report {report.Id} was submitted for review.");
 
             _context.IdempotencyKeys.Add(new IdempotencyKey
             {

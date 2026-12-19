@@ -69,6 +69,17 @@ public sealed class VisitReportSubmissionTests
         Assert.Equal("Follow-up notes", report.Notes);
         Assert.Null(report.NextStep);
         Assert.Equal("PendingReview", report.Status);
+        var notification = await db.CompanyNotifications
+            .AsNoTracking()
+            .SingleAsync(candidate =>
+                candidate.CompanyId == scenario.CompanyId
+                && candidate.UserId == scenario.CreatorId);
+        Assert.Equal("Visit report submitted", notification.Title);
+        Assert.Equal(
+            $"Visit report {report.Id} was submitted for review.",
+            notification.Message);
+        Assert.Equal("tasks", notification.Category);
+        Assert.False(notification.IsRead);
     }
 
     [Theory]

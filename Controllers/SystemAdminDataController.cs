@@ -50,7 +50,6 @@ public sealed class SystemAdminDataController : ControllerBase
         var admins = _context.Users.Where(user => user.Role == "CompanyAdmin");
         var representatives = _context.Users.Where(user => user.Role == "Representative");
         var activity = await QueryActivity(null, null, null, null, null, null)
-            .OrderByDescending(item => item.OccurredAtUtc)
             .Take(10)
             .ToListAsync();
 
@@ -166,7 +165,6 @@ public sealed class SystemAdminDataController : ControllerBase
                 _context.Visits.Count(visit => visit.RepresentativeId == user.Id)))
             .ToListAsync();
         var recentActivity = await QueryActivity(companyId, null, null, null, null, null)
-            .OrderByDescending(item => item.OccurredAtUtc)
             .Take(20)
             .ToListAsync();
         var primaryAdminEmail = await _context.Users.AsNoTracking()
@@ -697,7 +695,6 @@ public sealed class SystemAdminDataController : ControllerBase
         var query = QueryActivity(companyId, action, search, null, fromUtc, toUtc);
         var totalCount = await query.CountAsync();
         var items = await query
-            .OrderByDescending(item => item.OccurredAtUtc)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();
@@ -913,17 +910,19 @@ public sealed class SystemAdminDataController : ControllerBase
                 || (item.company != null && EF.Functions.ILike(item.company.Name, pattern)));
         }
 
-        return query.Select(item => new SystemAdminActivityResponse(
-            item.log.Id,
-            item.log.OccurredAtUtc,
-            item.actor.FullName,
-            item.actor.Email ?? string.Empty,
-            item.log.Action,
-            item.log.EntityType,
-            item.log.EntityId,
-            item.log.CompanyId,
-            item.company == null ? null : item.company.Name,
-            item.log.Details));
+        return query
+            .OrderByDescending(item => item.log.OccurredAtUtc)
+            .Select(item => new SystemAdminActivityResponse(
+                item.log.Id,
+                item.log.OccurredAtUtc,
+                item.actor.FullName,
+                item.actor.Email ?? string.Empty,
+                item.log.Action,
+                item.log.EntityType,
+                item.log.EntityId,
+                item.log.CompanyId,
+                item.company == null ? null : item.company.Name,
+                item.log.Details));
     }
 
     private async Task<ApplicationUser?> GetCurrentAdminAsync()
