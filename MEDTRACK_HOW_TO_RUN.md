@@ -203,6 +203,17 @@ The SystemAdmin account is then used to create a Company and its first Company A
 
 No account is created by this documentation task.
 
+### Seed repeatable local demo records
+
+For the existing local Development database only, the Backend provides an opt-in demo seed command:
+
+```powershell
+$env:ASPNETCORE_ENVIRONMENT = 'Development'
+dotnet run --project .\MediTrack.Api.csproj -- --seed-demo-data
+```
+
+The command requires all migrations to be applied, exactly one active company, exactly one active Company Admin for it, and at least two active Representatives. It adds four demo customers, four dated tasks, two completed visits, pending-review reports, and notifications through the existing notification rules. It does not create accounts, change passwords or preferences, overwrite existing rows, or run during normal application startup. A database audit marker makes reruns a no-op; the seed records and marker are committed together. Do not run this command against production or a shared database.
+
 ## E. Company App setup
 
 1. Open a terminal at `C:\Users\aswan\Downloads\CapstoneProject\medtrack_company_app`.

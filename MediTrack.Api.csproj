@@ -14,6 +14,7 @@
     <Compile Remove="tools\**\*.cs" />
     <Compile Remove="Migrations\SqlServerArchive\**\*.cs" />
     <Compile Remove="tests\**\*.cs" />
+    <Content Remove="tests\**\*;tools\**\*" />
   </ItemGroup>
 
   <ItemGroup>

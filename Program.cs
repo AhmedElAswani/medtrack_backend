@@ -12,20 +12,30 @@ using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 
 const string bootstrapArgument = "--bootstrap-company-admin";
+const string demoSeedArgument = "--seed-demo-data";
 var bootstrapRequested = args.Contains(
     bootstrapArgument,
     StringComparer.Ordinal);
+var demoSeedRequested = args.Contains(
+    demoSeedArgument,
+    StringComparer.Ordinal);
+if (bootstrapRequested && demoSeedRequested)
+{
+    throw new ArgumentException(
+        $"'{bootstrapArgument}' and '{demoSeedArgument}' cannot be used together.");
+}
+
 var webArguments = args
-    .Where(argument => !string.Equals(
-        argument,
-        bootstrapArgument,
-        StringComparison.Ordinal))
+    .Where(argument =>
+        !string.Equals(argument, bootstrapArgument, StringComparison.Ordinal)
+        && !string.Equals(argument, demoSeedArgument, StringComparison.Ordinal))
     .ToArray();
 var builder = WebApplication.CreateBuilder(webArguments);
 
 builder.Services.AddControllers();
 builder.Services.AddScoped<IRepresentativeInvitationEmailSender, SmtpRepresentativeInvitationEmailSender>();
 builder.Services.AddScoped<DevelopmentCompanyAdminBootstrapper>();
+builder.Services.AddScoped<DevelopmentDemoSeeder>();
 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("Connection string 'DefaultConnection' was not found.");
@@ -204,6 +214,27 @@ if (bootstrapRequested)
     await app.Services
         .GetRequiredService<DevelopmentCompanyAdminBootstrapper>()
         .RunAsync();
+    return;
+}
+
+if (demoSeedRequested)
+{
+    if (!app.Environment.IsDevelopment())
+    {
+        throw new InvalidOperationException(
+            "Demo data can only be seeded in the Development environment.");
+    }
+
+    await using var scope = app.Services.CreateAsyncScope();
+    var result = await scope.ServiceProvider
+        .GetRequiredService<DevelopmentDemoSeeder>()
+        .SeedAsync();
+    Console.WriteLine(
+        result.AlreadySeeded
+            ? "Development demo data was already seeded; no records were changed."
+            : $"Development demo data seeded: {result.CustomerCount} customers, "
+                + $"{result.TaskCount} tasks, {result.VisitCount} completed visits, "
+                + $"{result.ReportCount} reports.");
     return;
 }
 
