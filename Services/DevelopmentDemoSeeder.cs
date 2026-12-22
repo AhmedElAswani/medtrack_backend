@@ -2,6 +2,7 @@ using System.Data;
 using MediTrack.Api.Data;
 using MediTrack.Api.Models;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using TaskEntity = MediTrack.Api.Models.Task;
 
 namespace MediTrack.Api.Services;
@@ -10,7 +11,32 @@ public sealed class DevelopmentDemoSeeder
 {
     private const string SeedAction = "DevelopmentDemoSeedApplied";
     private const string SeedEntityType = "DevelopmentDemoSeed";
-    private const string SeedEntityId = "demo-data-verification-v1";
+    private const string SeedEntityId = "demo-data-verification-v2";
+    private const string CustomerNamePrefix = "Demo Verification - ";
+
+    private static readonly (string Name, string Address, string Phone, decimal Latitude, decimal Longitude)[] CustomerPlans =
+    [
+        ("Sunrise Pharmacy", "18 Tahrir Street, Downtown Cairo", "+20 2 5550 0101", 30.044420m, 31.235712m),
+        ("Nile Medical", "42 Corniche El Nil, Garden City", "+20 2 5550 0102", 30.062631m, 31.228128m),
+        ("Garden Clinic", "7 Abbas El Akkad Street, Nasr City", "+20 2 5550 0103", 30.056112m, 31.345615m),
+        ("Central Care", "21 El Hegaz Street, Heliopolis", "+20 2 5550 0104", 30.117803m, 31.345474m),
+        ("Zamalek Family Clinic", "12 Brazil Street, Zamalek", "+20 2 5550 0105", 30.061820m, 31.219600m),
+        ("Dokki Wellness Center", "33 Tahrir Street, Dokki", "+20 2 5550 0106", 30.038200m, 31.211900m),
+        ("Maadi Community Pharmacy", "9 Road 9, Maadi", "+20 2 5550 0107", 29.960200m, 31.256900m),
+        ("Heliopolis Medical Hub", "15 Baghdad Street, Korba", "+20 2 5550 0108", 30.086100m, 31.326200m),
+        ("Nasr City Care", "28 Makram Ebeid Street, Nasr City", "+20 2 5550 0109", 30.060900m, 31.335700m),
+        ("Agouza Family Pharmacy", "5 Nile Street, Agouza", "+20 2 5550 0110", 30.061300m, 31.213900m),
+        ("Mohandessin Medical", "22 Syria Street, Mohandessin", "+20 2 5550 0111", 30.056400m, 31.199500m),
+        ("Shubra General Clinic", "41 Shubra Street, Shubra", "+20 2 5550 0112", 30.080900m, 31.245600m),
+        ("New Cairo Wellness", "90 Street, Fifth Settlement", "+20 2 5550 0113", 30.007400m, 31.430100m),
+        ("Giza Pyramids Pharmacy", "16 Faisal Street, Giza", "+20 2 5550 0114", 29.995600m, 31.167500m),
+        ("Imbaba Medical Center", "3 Sudan Street, Imbaba", "+20 2 5550 0115", 30.073000m, 31.207000m),
+        ("October City Clinic", "12 Central Axis, 6th of October", "+20 2 5550 0116", 29.969200m, 30.939400m),
+        ("Obour Family Pharmacy", "17 Main District, Obour", "+20 2 5550 0117", 30.229500m, 31.481800m),
+        ("Ain Shams Care", "8 El Khalifa El Maamoun Street", "+20 2 5550 0118", 30.078600m, 31.292500m),
+        ("Fustat Medical", "14 Salah Salem Road, Old Cairo", "+20 2 5550 0119", 30.005700m, 31.231400m),
+        ("Bulaq Health Point", "26 Ramses Street, Bulaq", "+20 2 5550 0120", 30.058800m, 31.238800m)
+    ];
 
     private readonly ApplicationDbContext _context;
     private readonly IHostEnvironment _environment;
@@ -32,40 +58,85 @@ public sealed class DevelopmentDemoSeeder
                 "Demo data can only be seeded in the Development environment.");
         }
 
-        var pendingMigrations = await _context.Database
-            .GetPendingMigrationsAsync(cancellationToken);
-        if (pendingMigrations.Any())
+        var connection = new NpgsqlConnectionStringBuilder(
+            _context.Database.GetConnectionString());
+        var isLoopback = string.Equals(
+            connection.Host,
+            "localhost",
+            StringComparison.OrdinalIgnoreCase)
+            || (System.Net.IPAddress.TryParse(connection.Host, out var address)
+                && System.Net.IPAddress.IsLoopback(address));
+        if (!isLoopback
+            || connection.Port != 5434
+            || !string.Equals(
+                connection.Database,
+                "medtrack_local_dev_20261204",
+                StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "Demo record seeding is restricted to the existing local Development database.");
+        }
+
+        if ((await _context.Database.GetPendingMigrationsAsync(cancellationToken)).Any())
         {
             throw new InvalidOperationException(
                 "Apply all existing migrations before seeding demo data.");
         }
 
+        await using var transaction = await _context.Database
+            .BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+
         var companies = await _context.Companies
             .AsNoTracking()
             .Where(company => company.IsActive)
             .OrderBy(company => company.Id)
-            .Take(2)
             .ToListAsync(cancellationToken);
-        if (companies.Count != 1)
+        if (companies.Count == 0)
         {
             throw new InvalidOperationException(
-                "Demo seeding requires exactly one active company in the local database.");
+                "Demo record seeding requires an existing active company.");
         }
 
-        var company = companies[0];
+        Company? company;
+        if (companies.Count == 1)
+        {
+            company = companies[0];
+        }
+        else
+        {
+            var activeCompanyIds = companies.Select(candidate => candidate.Id).ToArray();
+            var demoCompanyIds = await _context.Customers
+                .AsNoTracking()
+                .Where(customer =>
+                    activeCompanyIds.Contains(customer.CompanyId)
+                    && customer.Name.StartsWith(CustomerNamePrefix))
+                .Select(customer => customer.CompanyId)
+                .Distinct()
+                .Take(2)
+                .ToListAsync(cancellationToken);
+            company = demoCompanyIds.Count == 1
+                ? companies.Single(candidate => candidate.Id == demoCompanyIds[0])
+                : null;
+        }
+
+        if (company is null)
+        {
+            throw new InvalidOperationException(
+                "Demo record seeding could not identify one existing demo company. " +
+                "Create additional companies through the authenticated System Admin workflow.");
+        }
+
         var admins = await _context.Users
-            .AsNoTracking()
             .Where(user =>
                 user.CompanyId == company.Id
                 && user.Role == "CompanyAdmin"
                 && user.IsActive)
             .OrderBy(user => user.Id)
-            .Take(2)
             .ToListAsync(cancellationToken);
-        if (admins.Count != 1)
+        if (admins.Count == 0)
         {
             throw new InvalidOperationException(
-                "Demo seeding requires exactly one active Company Admin for the active company.");
+                "Demo record seeding requires an existing active Company Admin.");
         }
 
         var representatives = await (
@@ -79,210 +150,208 @@ public sealed class DevelopmentDemoSeeder
                 && user.IsActive
             orderby representative.EmployeeCode, representative.UserId
             select representative)
-            .Take(3)
             .ToListAsync(cancellationToken);
-        if (representatives.Count < 2)
+        if (representatives.Count == 0)
         {
             throw new InvalidOperationException(
-                "Demo seeding requires at least two active Representatives for the active company.");
-        }
-
-        await using var transaction = await _context.Database
-            .BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
-
-        var alreadySeeded = await _context.AuditLogs
-            .AsNoTracking()
-            .AnyAsync(log =>
-                log.CompanyId == company.Id
-                && log.Action == SeedAction
-                && log.EntityType == SeedEntityType
-                && log.EntityId == SeedEntityId,
-                cancellationToken);
-        if (alreadySeeded)
-        {
-            await transaction.CommitAsync(cancellationToken);
-            return new DevelopmentDemoSeedResult(
-                AlreadySeeded: true,
-                CustomerCount: 0,
-                TaskCount: 0,
-                VisitCount: 0,
-                ReportCount: 0);
+                "Demo record seeding requires at least one existing active Representative.");
         }
 
         var nowUtc = DateTime.UtcNow;
         var timeZone = TimeZoneInfo.FindSystemTimeZoneById(company.TimeZoneId);
-        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(
-            nowUtc,
-            timeZone));
-        var customers = new[]
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(nowUtc, timeZone));
+        var existingCustomerNames = await _context.Customers
+            .Where(customer =>
+                customer.CompanyId == company.Id
+                && customer.Name.StartsWith(CustomerNamePrefix))
+            .Select(customer => customer.Name)
+            .ToListAsync(cancellationToken);
+        var existingNames = existingCustomerNames.ToHashSet(StringComparer.Ordinal);
+        var customersToAdd = CustomerPlans
+            .Select(plan => new
+            {
+                Plan = plan,
+                FullName = CustomerNamePrefix + plan.Name
+            })
+            .Where(item => !existingNames.Contains(item.FullName))
+            .Select(item => new Customer
+            {
+                CompanyId = company.Id,
+                Name = item.FullName,
+                Address = item.Plan.Address,
+                Phone = item.Plan.Phone,
+                Latitude = item.Plan.Latitude,
+                Longitude = item.Plan.Longitude,
+                IsActive = true,
+                CreatedAtUtc = nowUtc,
+                UpdatedAtUtc = nowUtc
+            })
+            .ToArray();
+        _context.Customers.AddRange(customersToAdd);
+
+        foreach (var admin in admins)
         {
-            new Customer
+            var hasPreference = await _context.CompanyPreferences
+                .AnyAsync(preference =>
+                    preference.CompanyId == company.Id
+                    && preference.UserId == admin.Id,
+                    cancellationToken);
+            if (!hasPreference)
             {
-                CompanyId = company.Id,
-                Name = "Demo Verification - Sunrise Pharmacy",
-                Address = "18 Tahrir Street, Cairo",
-                Phone = "+20 2 5550 0101",
-                Latitude = 30.044420m,
-                Longitude = 31.235712m,
-                IsActive = true,
-                CreatedAtUtc = nowUtc,
-                UpdatedAtUtc = nowUtc
-            },
-            new Customer
-            {
-                CompanyId = company.Id,
-                Name = "Demo Verification - Nile Medical",
-                Address = "42 Corniche El Nil, Cairo",
-                Phone = "+20 2 5550 0102",
-                Latitude = 30.062631m,
-                Longitude = 31.228128m,
-                IsActive = true,
-                CreatedAtUtc = nowUtc,
-                UpdatedAtUtc = nowUtc
-            },
-            new Customer
-            {
-                CompanyId = company.Id,
-                Name = "Demo Verification - Garden Clinic",
-                Address = "7 Abbas El Akkad Street, Nasr City",
-                Phone = "+20 2 5550 0103",
-                Latitude = 30.056112m,
-                Longitude = 31.345615m,
-                IsActive = true,
-                CreatedAtUtc = nowUtc,
-                UpdatedAtUtc = nowUtc
-            },
-            new Customer
-            {
-                CompanyId = company.Id,
-                Name = "Demo Verification - Central Care",
-                Address = "21 El Hegaz Street, Heliopolis",
-                Phone = "+20 2 5550 0104",
-                Latitude = 30.117803m,
-                Longitude = 31.345474m,
-                IsActive = true,
-                CreatedAtUtc = nowUtc,
-                UpdatedAtUtc = nowUtc
+                _context.CompanyPreferences.Add(new CompanyPreference
+                {
+                    CompanyId = company.Id,
+                    UserId = admin.Id,
+                    Language = "English",
+                    ReportFormat = "PDF",
+                    EmailNotifications = true,
+                    TaskNotifications = true,
+                    CreatedAtUtc = nowUtc,
+                    UpdatedAtUtc = nowUtc
+                });
             }
-        };
-        _context.Customers.AddRange(customers);
+        }
+
         await _context.SaveChangesAsync(cancellationToken);
 
-        var taskPlans = new[]
-        {
-            new DemoTaskPlan(customers[0], representatives[0], today.AddDays(-2)),
-            new DemoTaskPlan(customers[1], representatives[1], today.AddDays(-1)),
-            new DemoTaskPlan(customers[2], representatives[0], today),
-            new DemoTaskPlan(customers[3], representatives[1], today.AddDays(3))
-        };
-        var tasks = taskPlans.Select(plan => new TaskEntity
+        var customers = await _context.Customers
+            .AsNoTracking()
+            .Where(customer =>
+                customer.CompanyId == company.Id
+                && customer.Name.StartsWith(CustomerNamePrefix))
+            .OrderBy(customer => customer.Name)
+            .ToListAsync(cancellationToken);
+        var demoTasks = await _context.Tasks
+            .Where(task =>
+                task.CompanyId == company.Id
+                && customers.Select(customer => customer.Id).Contains(task.CustomerId))
+            .ToListAsync(cancellationToken);
+        var demoTaskIds = demoTasks.Select(task => task.Id).ToArray();
+        var visits = await _context.Visits
+            .AsNoTracking()
+            .Where(visit =>
+                visit.CompanyId == company.Id
+                && demoTaskIds.Contains(visit.TaskId))
+            .ToListAsync(cancellationToken);
+        var visitByTaskId = visits.ToDictionary(visit => visit.TaskId);
+        var taskCounts = new DemoTaskCounts(
+            PastDue: demoTasks.Count(task =>
+                task.Status == "Scheduled"
+                && task.ScheduledDate < today
+                && (!visitByTaskId.TryGetValue(task.Id, out var visit)
+                    || visit.Status != "Completed")),
+            Today: demoTasks.Count(task =>
+                task.Status == "Scheduled"
+                && task.ScheduledDate == today),
+            Upcoming: demoTasks.Count(task =>
+                task.Status == "Scheduled"
+                && task.ScheduledDate > today),
+            Cancelled: demoTasks.Count(task => task.Status == "Cancelled"));
+        var taskPlans = DevelopmentDemoSeedPlan.CreateMissingTaskPlans(
+            today,
+            customers,
+            representatives,
+            taskCounts);
+        var tasksToAdd = taskPlans.Select(plan => new TaskEntity
         {
             CompanyId = company.Id,
             RepresentativeId = plan.Representative.UserId,
             CustomerId = plan.Customer.Id,
             ScheduledDate = plan.ScheduledDate,
-            Status = "Scheduled",
+            Status = plan.Kind == DemoTaskKind.Cancelled ? "Cancelled" : "Scheduled",
             CreatedByUserId = admins[0].Id,
             CreatedAtUtc = nowUtc,
-            UpdatedAtUtc = nowUtc
+            UpdatedAtUtc = nowUtc,
+            CancelledAtUtc = plan.Kind == DemoTaskKind.Cancelled ? nowUtc : null,
+            CancelledByUserId = plan.Kind == DemoTaskKind.Cancelled ? admins[0].Id : null,
+            CancelReason = plan.Kind == DemoTaskKind.Cancelled
+                ? "Cancelled as part of the local development demo dataset."
+                : null
         }).ToArray();
-        _context.Tasks.AddRange(tasks);
+        _context.Tasks.AddRange(tasksToAdd);
         await _context.SaveChangesAsync(cancellationToken);
 
-        foreach (var task in tasks)
+        foreach (var task in tasksToAdd)
         {
+            var title = task.Status == "Cancelled" ? "Task cancelled" : "Task assigned";
+            var trigger = task.Status == "Cancelled"
+                ? "updated or cancelled"
+                : "created and assigned";
             await CompanyAdminNotificationWriter.AddTaskNotificationAsync(
                 _context,
                 company.Id,
-                "Task assigned",
-                $"Demo task {task.Id} was created and assigned.",
+                title,
+                $"Demo task {task.Id} was {trigger}.",
                 cancellationToken);
         }
 
-        var visits = new List<Visit>(2);
-        for (var index = 0; index < 2; index++)
+        if (customersToAdd.Length > 0 || tasksToAdd.Length > 0)
         {
-            var task = tasks[index];
-            var plan = taskPlans[index];
-            var startedAtUtc = nowUtc.AddDays(-index - 1).AddHours(-1);
-            var visit = new Visit
+            var auditExists = await _context.AuditLogs
+                .AnyAsync(log =>
+                    log.CompanyId == company.Id
+                    && log.Action == SeedAction
+                    && log.EntityType == SeedEntityType
+                    && log.EntityId == SeedEntityId,
+                    cancellationToken);
+            if (!auditExists)
             {
-                CompanyId = company.Id,
-                TaskId = task.Id,
-                RepresentativeId = plan.Representative.UserId,
-                CustomerId = plan.Customer.Id,
-                CustomerLatitude = plan.Customer.Latitude,
-                CustomerLongitude = plan.Customer.Longitude,
-                StartedAtUtc = startedAtUtc,
-                CheckInLatitude = plan.Customer.Latitude,
-                CheckInLongitude = plan.Customer.Longitude,
-                CheckInAccuracyMeters = 8.5m,
-                Status = "Completed",
-                CompletedAtUtc = startedAtUtc.AddMinutes(35)
-            };
-            visits.Add(visit);
+                _context.AuditLogs.Add(new AuditLog
+                {
+                    CompanyId = company.Id,
+                    ActorUserId = admins[0].Id,
+                    Action = SeedAction,
+                    EntityType = SeedEntityType,
+                    EntityId = SeedEntityId,
+                    Details = "Incrementally populated the local demo customers and tasks; visits require live GPS workflow.",
+                    OccurredAtUtc = nowUtc
+                });
+            }
         }
-
-        _context.Visits.AddRange(visits);
-        await _context.SaveChangesAsync(cancellationToken);
-
-        var reports = new List<VisitReport>(2);
-        for (var index = 0; index < visits.Count; index++)
-        {
-            var taskPlan = taskPlans[index];
-            var visit = visits[index];
-            reports.Add(new VisitReport
-            {
-                CompanyId = company.Id,
-                VisitId = visit.Id,
-                VersionNumber = 1,
-                Summary = $"Demo verification visit completed for {taskPlan.Customer.Name}.",
-                Notes = "Seeded local development report for workflow verification.",
-                NextStep = "Review the account and schedule a follow-up.",
-                SubmittedByUserId = taskPlan.Representative.UserId,
-                SubmittedAtUtc = visit.CompletedAtUtc!.Value,
-                Status = "PendingReview"
-            });
-        }
-
-        _context.VisitReports.AddRange(reports);
-        await _context.SaveChangesAsync(cancellationToken);
-
-        foreach (var report in reports)
-        {
-            await CompanyAdminNotificationWriter.AddTaskNotificationAsync(
-                _context,
-                company.Id,
-                "Visit report submitted",
-                $"Demo visit report for visit {report.VisitId} was submitted for review.",
-                cancellationToken);
-        }
-
-        _context.AuditLogs.Add(new AuditLog
-        {
-            CompanyId = company.Id,
-            ActorUserId = admins[0].Id,
-            Action = SeedAction,
-            EntityType = SeedEntityType,
-            EntityId = SeedEntityId,
-            Details = "Created repeatable local development demo customers, tasks, visits, and reports.",
-            OccurredAtUtc = nowUtc
-        });
         await _context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
+        var totalTaskCount = demoTasks.Count + tasksToAdd.Length;
+        var totalReports = await _context.VisitReports
+            .CountAsync(report =>
+                report.CompanyId == company.Id
+                && visits.Select(visit => visit.Id).Contains(report.VisitId),
+                cancellationToken);
+        var adminIds = admins.Select(admin => admin.Id).ToArray();
+        var totalNotifications = await _context.CompanyNotifications
+            .CountAsync(notification =>
+                notification.CompanyId == company.Id
+                && adminIds.Contains(notification.UserId),
+                cancellationToken);
+        var totalPreferences = await _context.CompanyPreferences
+            .CountAsync(preference =>
+                preference.CompanyId == company.Id
+                && adminIds.Contains(preference.UserId),
+                cancellationToken);
         return new DevelopmentDemoSeedResult(
-            AlreadySeeded: false,
-            CustomerCount: customers.Length,
-            TaskCount: tasks.Length,
-            VisitCount: visits.Count,
-            ReportCount: reports.Count);
+            AlreadySeeded: customersToAdd.Length == 0 && tasksToAdd.Length == 0,
+            CustomerCount: customersToAdd.Length,
+            TaskCount: tasksToAdd.Length,
+            VisitCount: 0,
+            ReportCount: 0,
+            TotalDemoCustomers: customers.Count,
+            TotalDemoTasks: totalTaskCount,
+            ActiveCompanyCount: companies.Count,
+            ActiveCompanyAdminCount: admins.Count,
+            ActiveRepresentativeCount: representatives.Count,
+            CompletedVisitCount: visits.Count(visit => visit.Status == "Completed"),
+            PastDueTaskCount: taskCounts.PastDue
+                + taskPlans.Count(plan => plan.Kind == DemoTaskKind.PastDue),
+            TodayTaskCount: taskCounts.Today
+                + taskPlans.Count(plan => plan.Kind == DemoTaskKind.Today),
+            UpcomingTaskCount: taskCounts.Upcoming
+                + taskPlans.Count(plan => plan.Kind == DemoTaskKind.Upcoming),
+            CancelledTaskCount: taskCounts.Cancelled
+                + taskPlans.Count(plan => plan.Kind == DemoTaskKind.Cancelled),
+            TotalSubmittedReports: totalReports,
+            TotalCompanyAdminNotifications: totalNotifications,
+            TotalCompanyAdminPreferences: totalPreferences);
     }
-
-    private sealed record DemoTaskPlan(
-        Customer Customer,
-        Representative Representative,
-        DateOnly ScheduledDate);
 }
 
 public sealed record DevelopmentDemoSeedResult(
@@ -290,4 +359,17 @@ public sealed record DevelopmentDemoSeedResult(
     int CustomerCount,
     int TaskCount,
     int VisitCount,
-    int ReportCount);
+    int ReportCount,
+    int TotalDemoCustomers,
+    int TotalDemoTasks,
+    int ActiveCompanyCount,
+    int ActiveCompanyAdminCount,
+    int ActiveRepresentativeCount,
+    int CompletedVisitCount,
+    int PastDueTaskCount,
+    int TodayTaskCount,
+    int UpcomingTaskCount,
+    int CancelledTaskCount,
+    int TotalSubmittedReports,
+    int TotalCompanyAdminNotifications,
+    int TotalCompanyAdminPreferences);

@@ -230,11 +230,19 @@ if (demoSeedRequested)
         .GetRequiredService<DevelopmentDemoSeeder>()
         .SeedAsync();
     Console.WriteLine(
-        result.AlreadySeeded
-            ? "Development demo data was already seeded; no records were changed."
-            : $"Development demo data seeded: {result.CustomerCount} customers, "
-                + $"{result.TaskCount} tasks, {result.VisitCount} completed visits, "
-                + $"{result.ReportCount} reports.");
+        $"Development demo seed {(result.AlreadySeeded ? "verified existing targets" : "added records")}: "
+            + $"{result.CustomerCount} customers and {result.TaskCount} tasks added; "
+            + $"{result.TotalDemoCustomers} customers and {result.TotalDemoTasks} tasks total. "
+            + $"Task split: {result.CompletedVisitCount} completed, {result.PastDueTaskCount} past due, "
+            + $"{result.TodayTaskCount} today, {result.UpcomingTaskCount} upcoming, "
+            + $"{result.CancelledTaskCount} cancelled. "
+            + $"{result.CompletedVisitCount} completed visits and {result.TotalSubmittedReports} submitted reports. "
+            + $"{result.TotalCompanyAdminNotifications} Company Admin notifications and "
+            + $"{result.TotalCompanyAdminPreferences} Company Admin preference(s). "
+            + $"Accounts: {result.ActiveCompanyCount} active company, "
+            + $"{result.ActiveCompanyAdminCount} active Company Admin(s), "
+            + $"{result.ActiveRepresentativeCount} active Representative(s). "
+            + "No visit or report records were fabricated; completing visits requires live GPS.");
     return;
 }
 
