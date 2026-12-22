@@ -2,7 +2,6 @@ using System.Data;
 using MediTrack.Api.Data;
 using MediTrack.Api.Models;
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using TaskEntity = MediTrack.Api.Models.Task;
 
 namespace MediTrack.Api.Services;
@@ -52,30 +51,7 @@ public sealed class DevelopmentDemoSeeder
     public async Task<DevelopmentDemoSeedResult> SeedAsync(
         CancellationToken cancellationToken = default)
     {
-        if (!_environment.IsDevelopment())
-        {
-            throw new InvalidOperationException(
-                "Demo data can only be seeded in the Development environment.");
-        }
-
-        var connection = new NpgsqlConnectionStringBuilder(
-            _context.Database.GetConnectionString());
-        var isLoopback = string.Equals(
-            connection.Host,
-            "localhost",
-            StringComparison.OrdinalIgnoreCase)
-            || (System.Net.IPAddress.TryParse(connection.Host, out var address)
-                && System.Net.IPAddress.IsLoopback(address));
-        if (!isLoopback
-            || connection.Port != 5434
-            || !string.Equals(
-                connection.Database,
-                "medtrack_local_dev_20261204",
-                StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                "Demo record seeding is restricted to the existing local Development database.");
-        }
+        DevelopmentDemoDatabaseGuard.Validate(_context, _environment);
 
         if ((await _context.Database.GetPendingMigrationsAsync(cancellationToken)).Any())
         {

@@ -13,22 +13,28 @@ using Microsoft.OpenApi;
 
 const string bootstrapArgument = "--bootstrap-company-admin";
 const string demoSeedArgument = "--seed-demo-data";
+const string demoAccountVerifyArgument = "--verify-demo-accounts";
 var bootstrapRequested = args.Contains(
     bootstrapArgument,
     StringComparer.Ordinal);
 var demoSeedRequested = args.Contains(
     demoSeedArgument,
     StringComparer.Ordinal);
-if (bootstrapRequested && demoSeedRequested)
+var demoAccountVerifyRequested = args.Contains(
+    demoAccountVerifyArgument,
+    StringComparer.Ordinal);
+if (new[] { bootstrapRequested, demoSeedRequested, demoAccountVerifyRequested }
+    .Count(requested => requested) > 1)
 {
     throw new ArgumentException(
-        $"'{bootstrapArgument}' and '{demoSeedArgument}' cannot be used together.");
+        "Development bootstrap, seed, and account verification options cannot be combined.");
 }
 
 var webArguments = args
     .Where(argument =>
         !string.Equals(argument, bootstrapArgument, StringComparison.Ordinal)
-        && !string.Equals(argument, demoSeedArgument, StringComparison.Ordinal))
+        && !string.Equals(argument, demoSeedArgument, StringComparison.Ordinal)
+        && !string.Equals(argument, demoAccountVerifyArgument, StringComparison.Ordinal))
     .ToArray();
 var builder = WebApplication.CreateBuilder(webArguments);
 
@@ -36,6 +42,7 @@ builder.Services.AddControllers();
 builder.Services.AddScoped<IRepresentativeInvitationEmailSender, SmtpRepresentativeInvitationEmailSender>();
 builder.Services.AddScoped<DevelopmentCompanyAdminBootstrapper>();
 builder.Services.AddScoped<DevelopmentDemoSeeder>();
+builder.Services.AddScoped<DevelopmentDemoAccountVerifier>();
 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("Connection string 'DefaultConnection' was not found.");
@@ -214,6 +221,15 @@ if (bootstrapRequested)
     await app.Services
         .GetRequiredService<DevelopmentCompanyAdminBootstrapper>()
         .RunAsync();
+    return;
+}
+
+if (demoAccountVerifyRequested)
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    await scope.ServiceProvider
+        .GetRequiredService<DevelopmentDemoAccountVerifier>()
+        .VerifyAsync();
     return;
 }
 
