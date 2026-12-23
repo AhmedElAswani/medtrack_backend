@@ -13,7 +13,7 @@ public sealed class DevelopmentDemoSeeder
     private const string SeedEntityId = "demo-data-verification-v2";
     private const string CustomerNamePrefix = "Demo Verification - ";
 
-    private static readonly (string Name, string Address, string Phone, decimal Latitude, decimal Longitude)[] CustomerPlans =
+    private static readonly (string Name, string Address, string Phone, decimal Latitude, decimal Longitude)[] BaseCustomerPlans =
     [
         ("Sunrise Pharmacy", "18 Tahrir Street, Downtown Cairo", "+20 2 5550 0101", 30.044420m, 31.235712m),
         ("Nile Medical", "42 Corniche El Nil, Garden City", "+20 2 5550 0102", 30.062631m, 31.228128m),
@@ -37,6 +37,35 @@ public sealed class DevelopmentDemoSeeder
         ("Bulaq Health Point", "26 Ramses Street, Bulaq", "+20 2 5550 0120", 30.058800m, 31.238800m)
     ];
 
+    private static readonly (string Name, string City, decimal Latitude, decimal Longitude)[] CustomerAreas =
+    [
+        ("Nasr City", "Cairo", 30.062000m, 31.336000m),
+        ("Heliopolis", "Cairo", 30.087000m, 31.322000m),
+        ("Maadi", "Cairo", 29.959000m, 31.258000m),
+        ("Dokki", "Giza", 30.039000m, 31.200000m),
+        ("Mohandessin", "Giza", 30.060000m, 31.200000m),
+        ("Faisal", "Giza", 29.990000m, 31.140000m),
+        ("Smouha", "Alexandria", 31.215000m, 29.955000m),
+        ("Mansoura Center", "Mansoura", 31.040000m, 31.380000m),
+        ("Tanta Center", "Tanta", 30.790000m, 31.000000m),
+        ("Ismailia Center", "Ismailia", 30.590000m, 32.270000m)
+    ];
+
+    private static readonly string[] CustomerTypes =
+    [
+        "Al Shifa Pharmacy",
+        "El Hayah Pharmacy",
+        "Nile Care Pharmacy",
+        "Al Amal Medical Center",
+        "Family Health Clinic",
+        "El Nour Pharmacy",
+        "Dar El Teb Clinic",
+        "Green Cross Pharmacy"
+    ];
+
+    private static readonly (string Name, string Address, string Phone, decimal Latitude, decimal Longitude)[] CustomerPlans =
+        BaseCustomerPlans.Concat(CreateAdditionalCustomerPlans()).ToArray();
+
     private readonly ApplicationDbContext _context;
     private readonly IHostEnvironment _environment;
 
@@ -46,6 +75,24 @@ public sealed class DevelopmentDemoSeeder
     {
         _context = context;
         _environment = environment;
+    }
+
+    private static IEnumerable<(string Name, string Address, string Phone, decimal Latitude, decimal Longitude)>
+        CreateAdditionalCustomerPlans()
+    {
+        for (var index = 0; index < 80; index++)
+        {
+            var area = CustomerAreas[index % CustomerAreas.Length];
+            var repeat = index / CustomerAreas.Length;
+            var type = CustomerTypes[index % CustomerTypes.Length];
+            var number = index + 21;
+            yield return (
+                $"{type} {number:D3} - {area.Name}",
+                $"No. {10 + repeat * 3} Main Street, {area.Name}, {area.City}, Egypt",
+                $"+20 10 5550 {number:D4}",
+                area.Latitude + (repeat % 4) * 0.001m,
+                area.Longitude + (repeat % 5) * 0.001m);
+        }
     }
 
     public async Task<DevelopmentDemoSeedResult> SeedAsync(

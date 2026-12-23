@@ -104,10 +104,23 @@ public sealed class DevelopmentDemoAccountVerifier(
             var user = await userManager.FindByEmailAsync(email);
             if (user is null)
             {
+                var roleUsersWithHashes = await roleUsers
+                    .AsNoTracking()
+                    .Where(candidate => candidate.PasswordHash != null)
+                    .ToListAsync(cancellationToken);
+                var passwordMatches = roleUsersWithHashes.Count(candidate =>
+                {
+                    var result = passwordHasher.VerifyHashedPassword(
+                        candidate,
+                        candidate.PasswordHash!,
+                        password);
+                    return result is PasswordVerificationResult.Success
+                        or PasswordVerificationResult.SuccessRehashNeeded;
+                });
                 Console.WriteLine(
                     $"{name}: configured account found=false; database role count={roleCount}; "
                     + $"active={activeRoleCount}; confirmed={confirmedRoleCount}; "
-                    + "password match=not applicable.");
+                    + $"same-role password hash matches={passwordMatches}.");
                 continue;
             }
 

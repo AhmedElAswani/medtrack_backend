@@ -24,10 +24,10 @@ internal readonly record struct DemoTaskCounts(
 
 internal static class DevelopmentDemoSeedPlan
 {
-    private const int TargetPastDueTasks = 15;
-    private const int TargetTodayTasks = 4;
-    private const int TargetUpcomingTasks = 6;
-    private const int TargetCancelledTasks = 3;
+    private const int TargetPastDueTasks = 100;
+    private const int TargetTodayTasks = 20;
+    private const int TargetUpcomingTasks = 150;
+    private const int TargetCancelledTasks = 28;
 
     internal static IReadOnlyList<DemoTaskPlan> CreateMissingTaskPlans(
         DateOnly today,

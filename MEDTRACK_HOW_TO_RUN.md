@@ -212,7 +212,7 @@ $env:ASPNETCORE_ENVIRONMENT = 'Development'
 dotnet run --project .\MediTrack.Api.csproj -- --seed-demo-data
 ```
 
-The command requires all migrations to be applied and reuses the existing active Development demo company, Company Admins, and Representatives. It incrementally adds missing demo customers toward a target of 20 and tasks up to a target of 30, with past-due, today, upcoming, and cancelled schedules. Legacy demo customers are preserved, so the customer total may exceed 20 if an earlier seed used different names. It creates missing per-admin preferences without overwriting existing choices and writes task notifications through the existing preference-aware helper. It does not create companies or accounts, change passwords, or fabricate completed visits/reports: completing a visit requires a representative's real location permission and an acceptable live GPS reading through the normal workflow. Existing demo visits and reports are left intact. The seed is Development-only, transactional, and idempotent. Create additional companies and accounts through the authenticated System Admin and Company Admin workflows. Do not run this command against production or a shared database.
+The command requires all migrations to be applied and reuses the existing active Development demo company, Company Admins, and Representatives. It incrementally adds missing demo customers toward a target of 100 and scheduled/cancelled tasks toward 298 (100 past-due, 20 today, 150 upcoming, and 28 cancelled). Existing completed-visit tasks and legacy demo customers are preserved, so totals may exceed those targets. It creates missing per-admin preferences without overwriting existing choices and writes task notifications through the existing preference-aware helper. It does not create companies or accounts, change passwords, or fabricate completed visits/reports: completing a visit requires a representative's real location permission and an acceptable live GPS reading through the normal workflow. Existing demo visits and reports are left intact. The seed is Development-only, transactional, and idempotent. Create additional companies and accounts through the authenticated System Admin and Company Admin workflows. Do not run this command against production or a shared database.
 
 To diagnose configured local demo credentials without making login attempts or changing failed-login counters, run this Development-only, read-only command:
 
@@ -221,7 +221,7 @@ $env:ASPNETCORE_ENVIRONMENT = 'Development'
 dotnet run --project .\MediTrack.Api.csproj -- --verify-demo-accounts
 ```
 
-It validates the configured account password hashes with ASP.NET Identity's password hasher and reports only role/account-state booleans. It never prints emails, passwords, hashes, or tokens.
+It validates the configured account password hashes with ASP.NET Identity's password hasher and reports only role/account-state flags and counts. If a configured email is absent, it reports the same-role password-hash match count without exposing account identifiers or hashes. It never prints emails, passwords, hashes, or tokens.
 
 ## E. Company App setup
 
