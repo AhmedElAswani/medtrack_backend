@@ -134,17 +134,18 @@ public sealed class DevelopmentDemoSeeder
         else
         {
             var activeCompanyIds = companies.Select(candidate => candidate.Id).ToArray();
-            var demoCompanyIds = await _context.Customers
+            var demoCustomerCandidates = await _context.Customers
                 .AsNoTracking()
                 .Where(customer =>
                     activeCompanyIds.Contains(customer.CompanyId)
-                    && (customer.Name.StartsWith(LegacyCustomerNamePrefix)
-                        || demoCustomerNames.Contains(customer.Name)
-                        || demoPhoneNumbers.Contains(customer.Phone!)))
+                    && demoPhoneNumbers.Contains(customer.Phone!))
+                .ToListAsync(cancellationToken);
+            var demoCompanyIds = demoCustomerCandidates
+                .Where(IsKnownDemoCustomer)
                 .Select(customer => customer.CompanyId)
                 .Distinct()
                 .Take(2)
-                .ToListAsync(cancellationToken);
+                .ToList();
             company = demoCompanyIds.Count == 1
                 ? companies.Single(candidate => candidate.Id == demoCompanyIds[0])
                 : null;
@@ -198,7 +199,8 @@ public sealed class DevelopmentDemoSeeder
         foreach (var customer in existingCustomers.Where(customer =>
                      customer.Name.StartsWith(
                          LegacyCustomerNamePrefix,
-                         StringComparison.Ordinal)))
+                         StringComparison.Ordinal)
+                     && IsKnownDemoCustomer(customer)))
         {
             var normalizedName = customer.Name[LegacyCustomerNamePrefix.Length..];
             if (string.IsNullOrWhiteSpace(normalizedName)
@@ -298,6 +300,27 @@ public sealed class DevelopmentDemoSeeder
                 task.CompanyId == company.Id
                 && customers.Select(customer => customer.Id).Contains(task.CustomerId))
             .ToListAsync(cancellationToken);
+        var adminIds = admins.Select(admin => admin.Id).ToArray();
+        var legacyTaskNotificationMessages =
+            CreateLegacyTaskNotificationMessages(demoTasks);
+        var existingTaskNotifications = await _context.CompanyNotifications
+            .Where(notification =>
+                notification.CompanyId == company.Id
+                && adminIds.Contains(notification.UserId)
+                && notification.Category == "tasks")
+            .ToListAsync(cancellationToken);
+        var taskNotificationsRenamed = 0;
+        foreach (var notification in existingTaskNotifications)
+        {
+            if (legacyTaskNotificationMessages.TryGetValue(
+                    (notification.Title, notification.Message),
+                    out var normalizedMessage))
+            {
+                notification.Message = normalizedMessage;
+                taskNotificationsRenamed++;
+            }
+        }
+
         var demoTaskIds = demoTasks.Select(task => task.Id).ToArray();
         var visits = await _context.Visits
             .AsNoTracking()
@@ -369,11 +392,14 @@ public sealed class DevelopmentDemoSeeder
                 _context,
                 company.Id,
                 title,
-                $"Demo task {task.Id} was {trigger}.",
+                $"Task {task.Id} was {trigger}.",
                 cancellationToken);
         }
 
-        if (customersToAdd.Count > 0 || customersRenamed > 0 || tasksToAdd.Length > 0)
+        if (customersToAdd.Count > 0
+            || customersRenamed > 0
+            || tasksToAdd.Length > 0
+            || taskNotificationsRenamed > 0)
         {
             var auditExists = await _context.AuditLogs
                 .AnyAsync(log =>
@@ -391,7 +417,7 @@ public sealed class DevelopmentDemoSeeder
                     Action = SeedAction,
                     EntityType = SeedEntityType,
                     EntityId = SeedEntityId,
-                    Details = "Incrementally populated the local demo customers and tasks; visits require live GPS workflow.",
+                    Details = "Incrementally populated local customers and tasks and normalized task notification labels; visits require live GPS workflow.",
                     OccurredAtUtc = nowUtc
                 });
             }
@@ -401,7 +427,6 @@ public sealed class DevelopmentDemoSeeder
 
         var totalTaskCount = demoTasks.Count + tasksToAdd.Length;
         var totalReports = existingReports.Count;
-        var adminIds = admins.Select(admin => admin.Id).ToArray();
         var totalNotifications = await _context.CompanyNotifications
             .CountAsync(notification =>
                 notification.CompanyId == company.Id
@@ -425,9 +450,11 @@ public sealed class DevelopmentDemoSeeder
         return new DevelopmentDemoSeedResult(
             AlreadySeeded: customersToAdd.Count == 0
                 && customersRenamed == 0
-                && tasksToAdd.Length == 0,
+                && tasksToAdd.Length == 0
+                && taskNotificationsRenamed == 0,
             CustomerCount: customersToAdd.Count,
             RenamedCustomerCount: customersRenamed,
+            RenamedTaskNotificationCount: taskNotificationsRenamed,
             TaskCount: tasksToAdd.Length,
             VisitCount: 0,
             ReportCount: 0,
@@ -452,12 +479,37 @@ public sealed class DevelopmentDemoSeeder
             TotalCompanyTaskCount: totalCompanyTaskCount,
             ReportSubmitterCount: reportSubmitterCount);
     }
+
+    internal static Dictionary<(string Title, string LegacyMessage), string>
+        CreateLegacyTaskNotificationMessages(IEnumerable<TaskEntity> tasks) =>
+        tasks.SelectMany(task =>
+            new[]
+            {
+                (
+                    Title: "Task assigned",
+                    LegacyMessage: $"Demo task {task.Id} was created and assigned.",
+                    Message: $"Task {task.Id} was created and assigned."),
+                (
+                    Title: "Task cancelled",
+                    LegacyMessage: $"Demo task {task.Id} was updated or cancelled.",
+                    Message: $"Task {task.Id} was updated or cancelled.")
+            })
+            .ToDictionary(
+                message => (message.Title, message.LegacyMessage),
+                message => message.Message);
+
+    internal static bool IsKnownDemoCustomer(Customer customer) =>
+        CustomerPlans.Any(plan =>
+            customer.Phone == plan.Phone
+            && (customer.Name == plan.Name
+                || customer.Name == LegacyCustomerNamePrefix + plan.Name));
 }
 
 public sealed record DevelopmentDemoSeedResult(
     bool AlreadySeeded,
     int CustomerCount,
     int RenamedCustomerCount,
+    int RenamedTaskNotificationCount,
     int TaskCount,
     int VisitCount,
     int ReportCount,

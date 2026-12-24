@@ -246,8 +246,9 @@ if (demoSeedRequested)
         .GetRequiredService<DevelopmentDemoSeeder>()
         .SeedAsync();
     Console.WriteLine(
-        $"Development demo seed {(result.AlreadySeeded ? "verified existing targets" : "added records")}: "
+        $"Development demo seed {(result.AlreadySeeded ? "verified existing targets" : "applied updates")}: "
             + $"{result.CustomerCount} customers added, {result.RenamedCustomerCount} customer names normalized, "
+            + $"{result.RenamedTaskNotificationCount} task notification labels normalized, "
             + $"and {result.TaskCount} tasks added; "
             + $"{result.TotalDemoCustomers} customers and {result.TotalDemoTasks} tasks total. "
             + $"Task split: {result.CompletedVisitCount} completed, {result.PastDueTaskCount} past due, "

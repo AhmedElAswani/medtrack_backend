@@ -1,6 +1,7 @@
 using MediTrack.Api.Models;
 using MediTrack.Api.Services;
 using Xunit;
+using TaskEntity = MediTrack.Api.Models.Task;
 
 namespace MediTrack.Api.Tests;
 
@@ -88,6 +89,60 @@ public sealed class DevelopmentDemoSeedPlanTests
             new DemoTaskCounts(100, 20, 150, 28));
 
         Assert.Empty(plans);
+    }
+
+    [Fact]
+    public void LegacyTaskNotificationMessagesAreNormalizedForBothTaskTriggers()
+    {
+        var messages = DevelopmentDemoSeeder.CreateLegacyTaskNotificationMessages(
+        [
+            new TaskEntity
+            {
+                Id = 42,
+                CompanyId = 1,
+                CustomerId = 1,
+                RepresentativeId = "representative-1",
+                Status = "Scheduled",
+                CreatedByUserId = "admin"
+            },
+            new TaskEntity
+            {
+                Id = 43,
+                CompanyId = 1,
+                CustomerId = 2,
+                RepresentativeId = "representative-2",
+                Status = "Cancelled",
+                CreatedByUserId = "admin"
+            }
+        ]);
+
+        Assert.Equal(
+            "Task 42 was created and assigned.",
+            messages[("Task assigned", "Demo task 42 was created and assigned.")]);
+        Assert.Equal(
+            "Task 43 was updated or cancelled.",
+            messages[("Task cancelled", "Demo task 43 was updated or cancelled.")]);
+        Assert.DoesNotContain(
+            messages.Values,
+            message => message.StartsWith("Demo ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void CustomerNameNormalizationOnlyMatchesKnownSeededIdentities()
+    {
+        var seededCustomer = new Customer
+        {
+            Name = "Demo Verification - Sunrise Pharmacy",
+            Phone = "+20 2 5550 0101"
+        };
+        var realCustomer = new Customer
+        {
+            Name = "Demo Verification - Sunrise Pharmacy",
+            Phone = "+20 2 5550 9999"
+        };
+
+        Assert.True(DevelopmentDemoSeeder.IsKnownDemoCustomer(seededCustomer));
+        Assert.False(DevelopmentDemoSeeder.IsKnownDemoCustomer(realCustomer));
     }
 
     [Fact]
