@@ -78,8 +78,48 @@ public sealed class VisitReportSubmissionTests
         Assert.Equal(
             $"Visit report {report.Id} was submitted for review.",
             notification.Message);
-        Assert.Equal("tasks", notification.Category);
+        Assert.Equal("system", notification.Category);
         Assert.False(notification.IsRead);
+    }
+
+    [Fact]
+    public async Task ReportNotificationIsNotDisabledByTaskNotificationPreference()
+    {
+        await using var scenario = await VisitStartScenario.CreateAsync();
+        await using (var preferenceDb = scenario.CreateDbContext())
+        {
+            preferenceDb.CompanyPreferences.Add(new CompanyPreference
+            {
+                CompanyId = scenario.CompanyId,
+                UserId = scenario.CreatorId,
+                Language = "English",
+                ReportFormat = "PDF",
+                EmailNotifications = true,
+                TaskNotifications = false,
+                CreatedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow
+            });
+            await preferenceDb.SaveChangesAsync();
+        }
+
+        var started = await StartVisitAsync(scenario, "report-notification-start");
+        var response = AssertCreated(await SubmitAsync(
+            scenario,
+            started.VisitId,
+            "report-notification",
+            new SubmitVisitReportRequest("Visit summary", null, null)));
+
+        await using var db = scenario.CreateDbContext();
+        var notification = await db.CompanyNotifications
+            .AsNoTracking()
+            .SingleAsync(candidate =>
+                candidate.CompanyId == scenario.CompanyId
+                && candidate.UserId == scenario.CreatorId);
+        Assert.Equal("Visit report submitted", notification.Title);
+        Assert.Equal(
+            $"Visit report {response.ReportId} was submitted for review.",
+            notification.Message);
+        Assert.Equal("system", notification.Category);
     }
 
     [Theory]

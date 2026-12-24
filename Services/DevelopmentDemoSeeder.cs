@@ -11,7 +11,7 @@ public sealed class DevelopmentDemoSeeder
     private const string SeedAction = "DevelopmentDemoSeedApplied";
     private const string SeedEntityType = "DevelopmentDemoSeed";
     private const string SeedEntityId = "demo-data-verification-v2";
-    private const string CustomerNamePrefix = "Demo Verification - ";
+    private const string LegacyCustomerNamePrefix = "Demo Verification - ";
 
     private static readonly (string Name, string Address, string Phone, decimal Latitude, decimal Longitude)[] BaseCustomerPlans =
     [
@@ -114,6 +114,12 @@ public sealed class DevelopmentDemoSeeder
             .Where(company => company.IsActive)
             .OrderBy(company => company.Id)
             .ToListAsync(cancellationToken);
+        var demoCustomerNames = CustomerPlans
+            .Select(plan => plan.Name)
+            .ToArray();
+        var demoPhoneNumbers = CustomerPlans
+            .Select(plan => plan.Phone)
+            .ToArray();
         if (companies.Count == 0)
         {
             throw new InvalidOperationException(
@@ -132,7 +138,9 @@ public sealed class DevelopmentDemoSeeder
                 .AsNoTracking()
                 .Where(customer =>
                     activeCompanyIds.Contains(customer.CompanyId)
-                    && customer.Name.StartsWith(CustomerNamePrefix))
+                    && (customer.Name.StartsWith(LegacyCustomerNamePrefix)
+                        || demoCustomerNames.Contains(customer.Name)
+                        || demoPhoneNumbers.Contains(customer.Phone!)))
                 .Select(customer => customer.CompanyId)
                 .Distinct()
                 .Take(2)
@@ -183,33 +191,74 @@ public sealed class DevelopmentDemoSeeder
         var nowUtc = DateTime.UtcNow;
         var timeZone = TimeZoneInfo.FindSystemTimeZoneById(company.TimeZoneId);
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(nowUtc, timeZone));
-        var existingCustomerNames = await _context.Customers
-            .Where(customer =>
-                customer.CompanyId == company.Id
-                && customer.Name.StartsWith(CustomerNamePrefix))
-            .Select(customer => customer.Name)
+        var existingCustomers = await _context.Customers
+            .Where(customer => customer.CompanyId == company.Id)
             .ToListAsync(cancellationToken);
-        var existingNames = existingCustomerNames.ToHashSet(StringComparer.Ordinal);
-        var customersToAdd = CustomerPlans
-            .Select(plan => new
+        var customersRenamed = 0;
+        foreach (var customer in existingCustomers.Where(customer =>
+                     customer.Name.StartsWith(
+                         LegacyCustomerNamePrefix,
+                         StringComparison.Ordinal)))
+        {
+            var normalizedName = customer.Name[LegacyCustomerNamePrefix.Length..];
+            if (string.IsNullOrWhiteSpace(normalizedName)
+                || existingCustomers.Any(candidate =>
+                    candidate.Id != customer.Id
+                    && string.Equals(
+                        candidate.Name,
+                        normalizedName,
+                        StringComparison.Ordinal)))
             {
-                Plan = plan,
-                FullName = CustomerNamePrefix + plan.Name
-            })
-            .Where(item => !existingNames.Contains(item.FullName))
-            .Select(item => new Customer
+                throw new InvalidOperationException(
+                    $"Cannot remove the legacy demo prefix from customer {customer.Id} because its normalized name is empty or already in use.");
+            }
+
+            customer.Name = normalizedName;
+            customer.UpdatedAtUtc = nowUtc;
+            customersRenamed++;
+        }
+
+        var customersToAdd = new List<Customer>();
+        foreach (var plan in CustomerPlans)
+        {
+            var customerByName = existingCustomers.SingleOrDefault(customer =>
+                customer.Name == plan.Name
+                || customer.Name == LegacyCustomerNamePrefix + plan.Name);
+            if (customerByName is not null)
+            {
+                if (!string.Equals(
+                    customerByName.Phone,
+                    plan.Phone,
+                    StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        $"The demo customer name '{plan.Name}' is already in use with different contact data.");
+                }
+
+                continue;
+            }
+
+            if (existingCustomers.Any(customer => customer.Phone == plan.Phone))
+            {
+                throw new InvalidOperationException(
+                    $"The demo customer phone number for '{plan.Name}' is already assigned to another customer.");
+            }
+
+            var customer = new Customer
             {
                 CompanyId = company.Id,
-                Name = item.FullName,
-                Address = item.Plan.Address,
-                Phone = item.Plan.Phone,
-                Latitude = item.Plan.Latitude,
-                Longitude = item.Plan.Longitude,
+                Name = plan.Name,
+                Address = plan.Address,
+                Phone = plan.Phone,
+                Latitude = plan.Latitude,
+                Longitude = plan.Longitude,
                 IsActive = true,
                 CreatedAtUtc = nowUtc,
                 UpdatedAtUtc = nowUtc
-            })
-            .ToArray();
+            };
+            customersToAdd.Add(customer);
+            existingCustomers.Add(customer);
+        }
         _context.Customers.AddRange(customersToAdd);
 
         foreach (var admin in admins)
@@ -241,7 +290,7 @@ public sealed class DevelopmentDemoSeeder
             .AsNoTracking()
             .Where(customer =>
                 customer.CompanyId == company.Id
-                && customer.Name.StartsWith(CustomerNamePrefix))
+                && demoCustomerNames.Contains(customer.Name))
             .OrderBy(customer => customer.Name)
             .ToListAsync(cancellationToken);
         var demoTasks = await _context.Tasks
@@ -257,6 +306,22 @@ public sealed class DevelopmentDemoSeeder
                 && demoTaskIds.Contains(visit.TaskId))
             .ToListAsync(cancellationToken);
         var visitByTaskId = visits.ToDictionary(visit => visit.TaskId);
+        var visitIds = visits.Select(visit => visit.Id).ToArray();
+        var existingReports = await _context.VisitReports
+            .Where(report =>
+                report.CompanyId == company.Id
+                && visitIds.Contains(report.VisitId))
+            .OrderBy(report => report.Id)
+            .ToListAsync(cancellationToken);
+        foreach (var report in existingReports)
+        {
+            await CompanyAdminNotificationWriter.AddReportSubmittedNotificationAsync(
+                _context,
+                company.Id,
+                report.Id,
+                cancellationToken);
+        }
+
         var taskCounts = new DemoTaskCounts(
             PastDue: demoTasks.Count(task =>
                 task.Status == "Scheduled"
@@ -308,7 +373,7 @@ public sealed class DevelopmentDemoSeeder
                 cancellationToken);
         }
 
-        if (customersToAdd.Length > 0 || tasksToAdd.Length > 0)
+        if (customersToAdd.Count > 0 || customersRenamed > 0 || tasksToAdd.Length > 0)
         {
             var auditExists = await _context.AuditLogs
                 .AnyAsync(log =>
@@ -335,11 +400,7 @@ public sealed class DevelopmentDemoSeeder
         await transaction.CommitAsync(cancellationToken);
 
         var totalTaskCount = demoTasks.Count + tasksToAdd.Length;
-        var totalReports = await _context.VisitReports
-            .CountAsync(report =>
-                report.CompanyId == company.Id
-                && visits.Select(visit => visit.Id).Contains(report.VisitId),
-                cancellationToken);
+        var totalReports = existingReports.Count;
         var adminIds = admins.Select(admin => admin.Id).ToArray();
         var totalNotifications = await _context.CompanyNotifications
             .CountAsync(notification =>
@@ -351,9 +412,22 @@ public sealed class DevelopmentDemoSeeder
                 preference.CompanyId == company.Id
                 && adminIds.Contains(preference.UserId),
                 cancellationToken);
+        var totalCompanyCustomerCount = await _context.Customers
+            .CountAsync(customer => customer.CompanyId == company.Id, cancellationToken);
+        var totalCompanyTaskCount = await _context.Tasks
+            .CountAsync(task => task.CompanyId == company.Id, cancellationToken);
+        var reportSubmitterCount = await _context.VisitReports
+            .AsNoTracking()
+            .Where(report => report.CompanyId == company.Id)
+            .Select(report => report.SubmittedByUserId)
+            .Distinct()
+            .CountAsync(cancellationToken);
         return new DevelopmentDemoSeedResult(
-            AlreadySeeded: customersToAdd.Length == 0 && tasksToAdd.Length == 0,
-            CustomerCount: customersToAdd.Length,
+            AlreadySeeded: customersToAdd.Count == 0
+                && customersRenamed == 0
+                && tasksToAdd.Length == 0,
+            CustomerCount: customersToAdd.Count,
+            RenamedCustomerCount: customersRenamed,
             TaskCount: tasksToAdd.Length,
             VisitCount: 0,
             ReportCount: 0,
@@ -373,13 +447,17 @@ public sealed class DevelopmentDemoSeeder
                 + taskPlans.Count(plan => plan.Kind == DemoTaskKind.Cancelled),
             TotalSubmittedReports: totalReports,
             TotalCompanyAdminNotifications: totalNotifications,
-            TotalCompanyAdminPreferences: totalPreferences);
+            TotalCompanyAdminPreferences: totalPreferences,
+            TotalCompanyCustomerCount: totalCompanyCustomerCount,
+            TotalCompanyTaskCount: totalCompanyTaskCount,
+            ReportSubmitterCount: reportSubmitterCount);
     }
 }
 
 public sealed record DevelopmentDemoSeedResult(
     bool AlreadySeeded,
     int CustomerCount,
+    int RenamedCustomerCount,
     int TaskCount,
     int VisitCount,
     int ReportCount,
@@ -395,4 +473,7 @@ public sealed record DevelopmentDemoSeedResult(
     int CancelledTaskCount,
     int TotalSubmittedReports,
     int TotalCompanyAdminNotifications,
-    int TotalCompanyAdminPreferences);
+    int TotalCompanyAdminPreferences,
+    int TotalCompanyCustomerCount,
+    int TotalCompanyTaskCount,
+    int ReportSubmitterCount);

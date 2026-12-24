@@ -247,7 +247,8 @@ if (demoSeedRequested)
         .SeedAsync();
     Console.WriteLine(
         $"Development demo seed {(result.AlreadySeeded ? "verified existing targets" : "added records")}: "
-            + $"{result.CustomerCount} customers and {result.TaskCount} tasks added; "
+            + $"{result.CustomerCount} customers added, {result.RenamedCustomerCount} customer names normalized, "
+            + $"and {result.TaskCount} tasks added; "
             + $"{result.TotalDemoCustomers} customers and {result.TotalDemoTasks} tasks total. "
             + $"Task split: {result.CompletedVisitCount} completed, {result.PastDueTaskCount} past due, "
             + $"{result.TodayTaskCount} today, {result.UpcomingTaskCount} upcoming, "
@@ -255,6 +256,10 @@ if (demoSeedRequested)
             + $"{result.CompletedVisitCount} completed visits and {result.TotalSubmittedReports} submitted reports. "
             + $"{result.TotalCompanyAdminNotifications} Company Admin notifications and "
             + $"{result.TotalCompanyAdminPreferences} Company Admin preference(s). "
+            + $"Company-wide totals: {result.TotalCompanyCustomerCount} customers and "
+            + $"{result.TotalCompanyTaskCount} tasks; "
+            + $"{result.TotalSubmittedReports} reports from "
+            + $"{result.ReportSubmitterCount} representative(s). "
             + $"Accounts: {result.ActiveCompanyCount} active company, "
             + $"{result.ActiveCompanyAdminCount} active Company Admin(s), "
             + $"{result.ActiveRepresentativeCount} active Representative(s). "

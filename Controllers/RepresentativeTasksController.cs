@@ -636,11 +636,10 @@ public sealed class RepresentativeTasksController : ControllerBase
             _context.VisitReports.Add(report);
 
             await _context.SaveChangesAsync();
-            await CompanyAdminNotificationWriter.AddTaskNotificationAsync(
+            await CompanyAdminNotificationWriter.AddReportSubmittedNotificationAsync(
                 _context,
                 representative.CompanyId,
-                "Visit report submitted",
-                $"Visit report {report.Id} was submitted for review.");
+                report.Id);
 
             _context.IdempotencyKeys.Add(new IdempotencyKey
             {
